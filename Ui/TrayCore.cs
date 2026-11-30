@@ -593,8 +593,14 @@ namespace SpartaClips
                 if (System.IO.File.Exists(deadSave)) { System.IO.File.Delete(deadSave); ClipRecorder.ReplayFailingSince = DateTime.UtcNow; DiagLog.Line("APP", "test: dead replay + save"); _ = ClipRecorder.SaveReplayAsync(); return; }
 #endif
                 if (DeadReplayCheck(urgent: false)) return;
-                long priv; using (var me = System.Diagnostics.Process.GetCurrentProcess()) priv = me.PrivateMemorySize64;
+                long priv; int handles; using (var me = System.Diagnostics.Process.GetCurrentProcess()) { priv = me.PrivateMemorySize64; handles = me.HandleCount; }
                 bool stuck = ClipRecorder.NativeStuckSince != null;
+                // Every recorder leaves ~45 handles behind (measured, ScreenRecorderLib 6.6.0 and 7.0.1 alike): at one per
+                // 2-minute segment that is ~30,000 a day of recording — recycle long before it matters.
+                bool leaky = handles > 60_000;
+                if (leaky && !ClipRecorder.IsRecording && !ClipRecorder.ReplayBusy && !WindowIsOpen() && !FfmpegRunning() && !ClipRecorder.CapturingWindow
+                    && DateTime.Now - _started > TimeSpan.FromMinutes(10))
+                { RecycleApp("handle count grew to " + handles); return; }
                 if (!stuck && priv < SoftLimit) return;
                 // Memory alone never recycles a young process (no restart loop if a session is legitimately big).
                 if (!stuck && DateTime.Now - _started < TimeSpan.FromMinutes(10)) return;

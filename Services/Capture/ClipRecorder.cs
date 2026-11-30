@@ -890,16 +890,20 @@ namespace SpartaClips
             try { using var pr = System.Diagnostics.Process.GetProcessById((int)id); return Array.IndexOf(SHELL_PROCS, pr.ProcessName) >= 0; }
             catch { return false; }
         });
-        // ScreenRecorderLib 7.x: audio sources are explicit (6.x defaulted to system loopback via IsOutputDeviceEnabled).
-        // 7.x leaks ~5x fewer handles per recorder than 6.6.0 (measured: ~20 -> ~3-4 per create/record/dispose) and
-        // made its recording state thread-safe — both matter because the replay buffer builds a recorder per segment.
-        private static AudioOptions BuildAudioOptions()
+        // ScreenRecorderLib is pinned to 6.6.0 ON PURPOSE (back from 7.0.1, 2026-11-30). 7.x mishandles a screen that
+        // isn't changing: it Flush()es the hardware encoder every 100 unchanged frames and a segment with no frame at all
+        // can never be stopped (Finalize waits forever). Measured side by side on an idle desktop (GTX 1080): 7.0.1 hung
+        // on the first Stop, with and without audio; 6.6.0 finished every segment. Upstream issue #374 (open) reports the
+        // same from 7.0.0 on — stalled encoder queue, 0xc00d36b5 "not accepting further input", Stop hanging, RAM filling
+        // — "6.6.0 is fine". On the 7900 XTX that pattern ended with the AMD encoder wedged and driver timeouts.
+        // Handle growth per recorder measured the same on both (~45), so nothing is lost. 6.x audio: system loopback
+        // via IsOutputDeviceEnabled (7.x made the sources explicit: LoopbackAudioSource / CaptureAudioSource).
+        private static AudioOptions BuildAudioOptions() => new AudioOptions
         {
-            var a = new AudioOptions { IsAudioEnabled = true };
-            a.AudioSources.Add(LoopbackAudioSource.Default);                        // system / game audio (default output device)
-            if (_mic && !_sepMic) a.AudioSources.Add(CaptureAudioSource.Default);   // mic mixed into the MP4 only when NOT a separate track
-            return a;
-        }
+            IsAudioEnabled = true,
+            IsOutputDeviceEnabled = true,              // system / game audio (default output device)
+            IsInputDeviceEnabled = _mic && !_sepMic,   // mic mixed into the MP4 only when NOT a separate track
+        };
         private static int _capH;   // height of the window being captured (0 = display mode / unknown) — feeds EffectiveMbps
         private static RecorderOptions BuildOptions()
         {

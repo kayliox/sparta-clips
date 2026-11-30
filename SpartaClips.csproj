@@ -37,7 +37,7 @@
        (Dropped vs the launcher: Concentus, SpeexDSPSharp, Nefarius.ViGEm.Client, System.Management.) -->
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2792.45" />
-    <PackageReference Include="ScreenRecorderLib" Version="7.0.1" />   <!-- game-clip capture (WGC + Media Foundation, x64) -->
+    <PackageReference Include="ScreenRecorderLib" Version="6.6.0" />   <!-- game-clip capture (WGC + Media Foundation, x64) -->
     <PackageReference Include="NAudio" Version="2.2.1" />               <!-- mic/chat WASAPI sidecar + the save chime -->
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
   </ItemGroup>
