@@ -458,6 +458,63 @@ namespace SpartaClips
             _memTimer = new System.Windows.Forms.Timer { Interval = 30_000 };
             _memTimer.Tick += (s, e) => MemoryGuardTick();
             _memTimer.Start();
+            // Fast emergency check on a POOL thread (the UI thread may itself be blocked behind the wedged encoder).
+            _surgeTimer = new System.Threading.Timer(_ => SurgeTick(), null, 2000, 2000);
+        }
+
+        // ── Encoder-stall memory surge ──
+        // 2026-11-29: the GPU encoder stopped taking frames and the app went 0.85 → 8 GB in about a minute (inside AMD's
+        // encoder, not a queue the recorder library lets us cap — its throttling is already on), on a PC that was already
+        // short of RAM; a minute later the whole GPU hung. The 30 s stuck-recorder timeout + the polite "safe moment"
+        // recycle were far too slow for that. Now: private memory above SurgeFloor that grew by SurgeJump within the
+        // last minute = an encoder runaway → end the process at once (the only thing that returns that memory) and let
+        // the watchdog relaunch it. The replay buffer is already lost at that point; this just stops it eating the PC.
+        private System.Threading.Timer? _surgeTimer;
+        internal static long SurgeFloor = 3L << 30, SurgeJump = 1536L << 20;   // not const: tests lower them
+        private readonly System.Collections.Generic.Queue<(DateTime t, long b)> _memHist = new();
+        private int _surgeFired;
+        private void SurgeTick()
+        {
+            if (Quitting || _recycling || _surgeFired != 0) return;
+            try
+            {
+#if CDP_HOOK
+                // Test hook: ".test-surge" makes a real native surge — 1.7 GB allocated + touched over ~6 s, floor lowered.
+                string sp = System.IO.Path.Combine(AppConfig.Dir, ".test-surge");
+                if (System.IO.File.Exists(sp))
+                {
+                    System.IO.File.Delete(sp); SurgeFloor = 1L << 30; DiagLog.Line("APP", "test: native memory surge");
+                    System.Threading.Tasks.Task.Run(() =>
+                    {
+                        for (int k = 0; k < 17; k++)
+                        {
+                            IntPtr blk = System.Runtime.InteropServices.Marshal.AllocHGlobal(100 << 20);
+                            for (long o = 0; o < (100 << 20); o += 4096) System.Runtime.InteropServices.Marshal.WriteByte(blk, (int)o, 1);
+                            System.Threading.Thread.Sleep(350);
+                        }
+                    });
+                }
+#endif
+                long priv; using (var me = System.Diagnostics.Process.GetCurrentProcess()) priv = me.PrivateMemorySize64;
+                var now = DateTime.UtcNow;
+                lock (_memHist)
+                {
+                    _memHist.Enqueue((now, priv));
+                    while (_memHist.Count > 0 && now - _memHist.Peek().t > TimeSpan.FromSeconds(60)) _memHist.Dequeue();
+                    long low = long.MaxValue; foreach (var h in _memHist) low = Math.Min(low, h.b);
+                    if (priv < SurgeFloor || priv - low < SurgeJump) return;
+                    if (System.Threading.Interlocked.Exchange(ref _surgeFired, 1) != 0) return;
+                    DiagLog.Line("APP", "memory surge: " + (low >> 20) + " MB -> " + (priv >> 20) + " MB within a minute (the GPU encoder stopped taking frames) — restarting the app now to release it");
+                }
+                _recycling = true; Quitting = true;
+                Watchdog.MarkRecycle("replay");
+                try { ClipHotkeyHook.Uninstall(); } catch { }
+                try { _ui.BeginInvoke(new Action(() => { try { _tray.Visible = false; } catch { } })); } catch { }
+                System.Threading.Thread.Sleep(300);   // let the tray icon go (best effort — the UI thread may be stuck)
+                try { DiagLog.Line("APP", "recycle: exiting"); } catch { }
+                System.Diagnostics.Process.GetCurrentProcess().Kill();
+            }
+            catch (Exception ex) { try { DiagLog.Line("APP", "surge guard err: " + ex.Message); } catch { } }
         }
 
         // ── Memory guard ──
