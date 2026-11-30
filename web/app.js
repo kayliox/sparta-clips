@@ -598,7 +598,7 @@
   function captureTargetHtml() {
     const t = _capTarget;
     if (!t || t.state === "idle") return `<span class="gal-target-dot off"></span><span class="gal-target-txt" title="Instant replay is off — click to choose what it records">Replay off</span>`;
-    const verb = t.state === "recording" ? "Recording" : "Capturing";
+    let verb = t.state === "recording" ? "Recording" : "Capturing";
     let what, tip;
     if (t.kind === "dual") { what = "<b>both screens</b>"; tip = "Dual-screen capture"; }
     else if (t.kind === "display") { what = "<b>the full screen</b>"; tip = "Display capture (primary monitor)"; }
@@ -610,7 +610,7 @@
       tip = app + (title ? " — " + title : "");
     }
     if (t.pinned) { what = "📌 " + what; tip = "Pinned: " + tip + " — instant replay records only this window. Click to change."; }
-    else if (t.pinWaiting) { what = `${what}<span class="gal-target-title"> · 📌 waiting for ${esc(t.pinApp)}</span>`; tip += ` — pinned ${t.pinApp} isn't open; following focus until it is`; }
+    else if (t.pinWaiting && t.state !== "recording") { verb = "Waiting for"; what = `📌 <b>${esc(t.pinApp)}</b>`; tip = `Pinned ${t.pinApp} isn't open. Instant replay records nothing until it opens, then starts by itself. Click to change.`; }
     else tip += " · click to pin a specific window";
     const warn = t.elsewhere || t.gone;
     const note = t.elsewhere ? `<span class="gal-target-warn"> · switching…</span>` : "";
@@ -1379,6 +1379,9 @@
       else if (ev === "micfail") { const chat = detail && detail.track === "chat"; showToast(chat ? "Chat audio" : "Microphone", "Couldn't capture the " + (chat ? "chat device" : "mic") + " — check Windows privacy settings (Microphone) or that the device is connected."); }
       else if (ev === "disklow") { showToast("Disk almost full", "Recording stopped — what was captured has been saved."); }
       else if (ev === "trimfail") { const rep = _replaySaving; _replaySaving = false; showToast("Save failed", rep ? "Couldn't save the replay. Try again in a moment." : "Couldn't write the clip from that selection."); if (_view === "gallery") renderLibrary(); }
+      else if (ev === "pinwaiting") { _replaySaving = false; showToast("Nothing to save yet", "Instant replay is waiting for " + ((detail && detail.app) || "your pinned app") + " to open."); if (_view === "gallery") renderLibrary(); }
+      else if (ev === "gpusafe") { showToast("Recording switched to the CPU", "The graphics driver's video encoder failed. Sparta Clips stays off it until Windows restarts."); }
+      else if (ev === "gpupaused") { _replaySaving = false; const m = (detail && detail.minutes) || 0; showToast("Instant replay paused", "The graphics driver stopped responding. Retrying" + (m ? " in " + m + " min" : " soon") + ", or use Retry in the tray menu."); if (_view === "gallery") renderLibrary(); }
       else if (ev === "replaybroken") { _replaySaving = false; showToast("Instant replay stopped recording", "Sparta Clips is restarting it. Try again in a few seconds."); if (_view === "gallery") renderLibrary(); }
       else if (ev === "noreplay") { _replaySaving = false; showToast("Instant replay", state.settings.replayEnabled === false ? "Instant replay is off — turn it on in Settings." : (state.settings.armPolicy === "game" ? "No game detected — replay only arms while a game is in focus." : "Nothing buffered yet.")); }
       else if (ev === "marked") { showToast("Moment marked", "Bookmarked at " + clipDur((detail && detail.t) || 0) + " — it'll show on the timeline when you open this clip."); }

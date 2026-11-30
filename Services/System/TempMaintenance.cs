@@ -18,8 +18,36 @@ namespace SpartaClips
         // stale ones left behind for long-deleted clips.
         private static readonly string[] Caches = { "SpartaClipsThumb", "SpartaClipsProxy" };
 
+        // Our bundled ffmpeg/ffprobe processes that were started BEFORE this app instance belong to an instance that is
+        // gone (single-instance app) — nothing will ever read their output. 2026-11-30: two av1_amf test encodes of
+        // crashed instances sat hung on the AMD encoder for 30+ minutes, holding GPU encoder sessions open.
+        private static void KillOrphanTools()
+        {
+            try
+            {
+                string tools = Path.Combine(AppConfig.Dir, "tools");
+                DateTime mine; using (var me = System.Diagnostics.Process.GetCurrentProcess()) mine = me.StartTime;
+                foreach (var name in new[] { "ffmpeg", "ffprobe" })
+                    foreach (var p in System.Diagnostics.Process.GetProcessesByName(name))
+                    {
+                        try
+                        {
+                            if (p.StartTime < mine && (p.MainModule?.FileName ?? "").StartsWith(tools, StringComparison.OrdinalIgnoreCase))
+                            {
+                                DiagLog.Line("APP", "stopping a leftover " + name + " (pid " + p.Id + ", started " + p.StartTime.ToString("HH:mm:ss") + ") from a previous run");
+                                p.Kill(true);
+                            }
+                        }
+                        catch { }
+                        finally { p.Dispose(); }
+                    }
+            }
+            catch { }
+        }
+
         public static void SweepStartup()
         {
+            KillOrphanTools();
             try
             {
                 var launch = DateTime.UtcNow.AddSeconds(-30);   // anything written before ~this launch is a leftover

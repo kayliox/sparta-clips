@@ -44,6 +44,7 @@ namespace SpartaClips
 
             // Recorder → native toast (ALWAYS, so failures reach the user with no window open — the whole tray-first premise)
             // + JS (when a window is open). Owned here, not the bridge, so it fires tray-only.
+            ClipRecorder.BreakerRecovered += () => Toast(ToastKind.Success, "Instant replay is back", "The graphics driver is responding again");
             // A replay save that found the buffer dead → restart now rather than at the next 2-minute check.
             ClipRecorder.ReplayBroken += () => { try { _ui.BeginInvoke(new Action(() => { if (!Quitting && !_recycling) DeadReplayCheck(urgent: true); })); } catch { } };
             ClipRecorder.Notify = (ev, json) =>
@@ -58,6 +59,9 @@ namespace SpartaClips
                     else if (ev == "trimfail")  Toast(ToastKind.Error,   "Couldn't save the replay", "Try again in a moment");
                     else if (ev == "noreplay")  Toast(ToastKind.Warning, "Nothing to save yet", "Instant replay isn't running");
                     else if (ev == "replaybroken") Toast(ToastKind.Error, "Instant replay stopped recording", "Restarting it now — it will be ready again in a few seconds");
+                    else if (ev == "pinwaiting") Toast(ToastKind.Warning, "Nothing to save yet", "Instant replay is waiting for " + (JsonField(json, "app") ?? "your pinned app") + " to open");
+                    else if (ev == "gpusafe") Toast(ToastKind.Warning, "Recording switched to the CPU", "The graphics driver's video encoder failed. Sparta Clips stays off it until Windows restarts");
+                    else if (ev == "gpupaused") Toast(ToastKind.Warning, "Instant replay paused", "The graphics driver stopped responding. Retrying in " + (JsonField(json, "minutes") ?? "a few") + " min, or use Retry in the tray menu");
                     else if (ev == "av1fail")   Toast(ToastKind.Warning, "Saved as H.264", "AV1 conversion failed — your clip is safe");
                     else if (ev == "micfail")   Toast(ToastKind.Error,   "Microphone unavailable", "Check Windows microphone privacy settings");
                     else if (ev == "disklow")   Toast(ToastKind.Warning, "Disk almost full", "Recording stopped and saved");
@@ -262,7 +266,13 @@ namespace SpartaClips
             var armed  = new ToolStripMenuItem("Instant replay armed", null, (s, e) => ToggleArmManual());
             var update = new ToolStripMenuItem("Check for updates", null, (s, e) => CheckForUpdatesNow(null));
             var quit   = new ToolStripMenuItem("Quit Sparta Clips", null, (s, e) => QuitApp());
-            menu.Items.AddRange(new ToolStripItem[] { open, settings, new ToolStripSeparator(), record, replay, armed, new ToolStripSeparator(), update, quit });
+            // Shown while the replay buffer is paused after a GPU fault: retry right away (in a fresh process).
+            var retry  = new ToolStripMenuItem("Retry instant replay (paused after a GPU fault)", null, (s, e) =>
+            {
+                ClipRecorder.BreakerRetryNow();
+                if (!ClipRecorder.IsRecording) RecycleApp("the user asked to retry instant replay after a GPU fault", "gpuretry");
+            }) { Visible = false };
+            menu.Items.AddRange(new ToolStripItem[] { open, settings, new ToolStripSeparator(), record, replay, armed, retry, new ToolStripSeparator(), update, quit });
             menu.Opening += (s, e) =>
             {
                 try
@@ -270,6 +280,7 @@ namespace SpartaClips
                     record.Text = ClipRecorder.IsRecording ? "Stop recording" : _waitApp.Length > 0 ? "Stop waiting for " + _waitApp : "Start recording";
                     armed.Checked = ClipRecorder.IsReplayArmed;
                     replay.Enabled = ClipRecorder.IsReplayArmed;
+                    retry.Visible = !ClipRecorder.IsReplayArmed && ClipRecorder.Breaker != null;
                 }
                 catch { }
             };
@@ -473,8 +484,47 @@ namespace SpartaClips
         internal static long SurgeFloor = 3L << 30, SurgeJump = 1536L << 20;   // not const: tests lower them
         private readonly System.Collections.Generic.Queue<(DateTime t, long b)> _memHist = new();
         private int _surgeFired;
+        // ── GPU-fault retry ──
+        // ClipRecorder pauses the replay buffer after a GPU fault (state on disk). When the wait is over, retry ONLY if a
+        // test D3D11 device can be created (else wait another minute), and retry in a FRESH process (a recycle) so no
+        // D3D/AMF object from the failed one survives. Not while recording / converting / the window is in front.
+        private DateTime _nextBreakerCheck;
+        private int _breakerBusy;
+        private void BreakerTick()
+        {
+            if (DateTime.UtcNow < _nextBreakerCheck) return;
+            _nextBreakerCheck = DateTime.UtcNow.AddSeconds(5);
+            if (ClipRecorder.Breaker is not { } b || DateTime.UtcNow < b.until || ClipRecorder.IsReplayArmed) return;
+            if (System.Threading.Interlocked.Exchange(ref _breakerBusy, 1) != 0) return;
+            try
+            {
+                if (ClipRecorder.IsRecording || FfmpegRunning()) return;
+                if (!ClipRecorder.ProbeGpu())
+                {
+                    DiagLog.Line("APP", "GPU-fault retry: a test graphics device still can't be created — waiting 60 s more");
+                    ClipRecorder.BreakerDefer(TimeSpan.FromSeconds(60));
+                    return;
+                }
+                _ui.BeginInvoke(new Action(() =>
+                {
+                    if (Quitting || _recycling || WindowIsForeground()) return;
+                    RecycleApp("retrying instant replay after a GPU fault (test device OK, level " + b.level + ")", "gpuretry");
+                }));
+            }
+            finally { System.Threading.Volatile.Write(ref _breakerBusy, 0); }
+        }
+
         private void SurgeTick()
         {
+#if CDP_HOOK
+            try
+            {
+                string gf = System.IO.Path.Combine(AppConfig.Dir, ".test-gpufault");
+                if (System.IO.File.Exists(gf)) { System.IO.File.Delete(gf); ClipRecorder.TestInjectGpuFault(); }
+            }
+            catch { }
+#endif
+            try { if (!Quitting && !_recycling) BreakerTick(); } catch (Exception ex) { try { DiagLog.Line("APP", "breaker tick err: " + ex.Message); } catch { } }
             if (Quitting || _recycling || _surgeFired != 0) return;
             try
             {
@@ -507,6 +557,7 @@ namespace SpartaClips
                     DiagLog.Line("APP", "memory surge: " + (low >> 20) + " MB -> " + (priv >> 20) + " MB within a minute (the GPU encoder stopped taking frames) — restarting the app now to release it");
                 }
                 _recycling = true; Quitting = true;
+                GpuSafeMode.Enter("the GPU encoder stopped taking frames");   // the relaunched app must not walk straight back into it
                 Watchdog.MarkRecycle("replay");
                 try { ClipHotkeyHook.Uninstall(); } catch { }
                 try { _ui.BeginInvoke(new Action(() => { try { _tray.Visible = false; } catch { } })); } catch { }

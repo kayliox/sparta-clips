@@ -50,7 +50,7 @@ namespace SpartaClips
         private static string PickEncoder(bool forceSw)
         {
             string list = EncoderList(); if (list.Length == 0) return "";
-            if (!forceSw && HardwareAv1.Available)
+            if (!forceSw && !GpuSafeMode.Active && HardwareAv1.Available)
                 foreach (var e in new[] { "av1_nvenc", "av1_qsv", "av1_amf" })
                     if (list.Contains(e) && ProbeWorks(e)) { _hardware = true; return e; }
             if (list.Contains("libsvtav1")) { _hardware = false; return "libsvtav1"; }
@@ -62,7 +62,39 @@ namespace SpartaClips
         // the "so compressed" clips. Prove each candidate with a tiny real encode once and cache the verdict.
         // Runs first on TrayCore's background warm-up, so later callers hit the cache.
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _probe = new();
+        // Verdicts are also kept on DISK for 7 days: each probe of a GPU encoder opens a real encoder session, and the app
+        // re-ran them on every start — 2026-11-30 every restart (incl. recovery restarts) poked AMF on a driver that was
+        // timing out on exactly that. A GPU encoder is never probed while GPU-safe mode is on.
+        private static string ProbeCachePath => Path.Combine(AppConfig.Dir, ".encoder-probes");
+        private static bool? DiskVerdict(string enc)
+        {
+            try
+            {
+                if (!File.Exists(ProbeCachePath) || DateTime.UtcNow - File.GetLastWriteTimeUtc(ProbeCachePath) > TimeSpan.FromDays(7)) return null;
+                foreach (var l in File.ReadAllLines(ProbeCachePath)) { var a = l.Split('='); if (a.Length == 2 && a[0] == enc) return a[1] == "1"; }
+            }
+            catch { }
+            return null;
+        }
+        private static void SaveVerdict(string enc, bool ok)
+        {
+            try
+            {
+                var lines = new System.Collections.Generic.List<string>();
+                if (File.Exists(ProbeCachePath) && DateTime.UtcNow - File.GetLastWriteTimeUtc(ProbeCachePath) <= TimeSpan.FromDays(7))
+                    foreach (var l in File.ReadAllLines(ProbeCachePath)) if (!l.StartsWith(enc + "=")) lines.Add(l);
+                lines.Add(enc + "=" + (ok ? "1" : "0"));
+                File.WriteAllLines(ProbeCachePath, lines);
+            }
+            catch { }
+        }
         private static bool ProbeWorks(string enc) => _probe.GetOrAdd(enc, e =>
+        {
+            if (DiskVerdict(e) is bool known) return known;
+            if (GpuSafeMode.Active && GpuSafeMode.IsGpuEncoder(e)) return false;   // not cached — and never probe it now
+            bool v = ProbeNow(e); SaveVerdict(e, v); return v;
+        });
+        private static bool ProbeNow(string e)
         {
             string? ff = FfmpegPath; if (ff == null) return false;
             try
@@ -70,16 +102,26 @@ namespace SpartaClips
                 var psi = new ProcessStartInfo(ff, $"-nostdin -hide_banner -loglevel error -f lavfi -i testsrc2=s=640x360:r=30:d=0.3 -c:v {e} -b:v 2M -f null -")
                 { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
                 using var p = Process.Start(psi); if (p == null) return false;
-                string err = p.StandardError.ReadToEnd();
-                if (!p.WaitForExit(15000)) { try { p.Kill(); } catch { } return false; }
+                // Read stderr ASYNC: the old synchronous ReadToEnd() blocked until the process exited, so the 15 s limit
+                // below never applied — 2026-11-30 two av1_amf probes hung on the wedged AMD encoder for 30+ minutes
+                // (found still running, orphaned, holding encoder sessions) and their app instances with them.
+                var errTask = p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(15000))
+                {
+                    try { p.Kill(true); } catch { }
+                    DiagLog.Line("CLIP", "av1 probe " + e + ": no answer in 15 s — killed (encoder not responding)");
+                    if (GpuSafeMode.IsGpuEncoder(e)) GpuSafeMode.Enter("the " + e + " test encode hung");
+                    return false;
+                }
+                string err = errTask.Wait(2000) ? errTask.Result : "";
                 bool ok = p.ExitCode == 0;
                 DiagLog.Line("CLIP", "av1 probe " + e + ": " + (ok ? "ok" : "unusable (" + Short(err) + ")"));
                 return ok;
             }
             catch { return false; }
-        });
+        }
         /// <summary>Listed AND proven by a tiny real encode (cached) — for picking any vendor encoder, e.g. h264_amf.</summary>
-        internal static bool EncoderWorks(string enc) => HasEncoder(enc) && ProbeWorks(enc);
+        internal static bool EncoderWorks(string enc) => HasEncoder(enc) && !(GpuSafeMode.Active && GpuSafeMode.IsGpuEncoder(enc)) && ProbeWorks(enc);
         public static bool HasHardwareAv1() { var e = PickEncoder(false); return e.Length > 0 && _hardware; }
         // True if ffmpeg lists the named encoder (e.g. "h264_amf") — shared with ClipFfmpeg's HEVC-preview picker.
         internal static bool HasEncoder(string e) { var l = EncoderList(); return l.Length > 0 && l.Contains(e); }

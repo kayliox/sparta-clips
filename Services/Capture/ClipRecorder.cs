@@ -319,7 +319,7 @@ namespace SpartaClips
         {
             if (string.IsNullOrWhiteSpace(proc)) return;
             _srcMode = "window"; _pinProc = proc.Trim(); _srcHwnd = FindAppWindow(_pinProc);
-            DiagLog.Line("CLIP", "capture pin restored -> " + _pinProc + (_srcHwnd != IntPtr.Zero ? " (running)" : " (not running — following focus until it opens)"));
+            DiagLog.Line("CLIP", "capture pin restored -> " + _pinProc + (_srcHwnd != IntPtr.Zero ? " (running)" : " (not running — replay sleeps until it opens)"));
         }
         private static string ProcName(IntPtr h)
         {
@@ -465,7 +465,8 @@ namespace SpartaClips
                 WaitForPendingDispose();
                 _rec = Recorder.CreateRecorder(BuildOptions());
                 _rec.OnRecordingComplete += (s, e) => Done(true, e.FilePath, null);
-                _rec.OnRecordingFailed   += (s, e) => OnRecFailed(path, e.Error, forceSw);
+                var mrec = _rec;
+                _rec.OnRecordingFailed   += (s, e) => { if (IsGpuFault(e.Error)) MarkFaulted(mrec); OnRecFailed(path, e.Error, forceSw); };   // a GPU-dead recorder is quarantined, never disposed
                 _rec.Record(path);
                 StartDiskMonitor();
                 if (_sepMic && _mic) _micSide.StartSidecar(MicSidecar(_finalPath));    // sidecars sit next to the FINAL clip in ClipsDir
@@ -673,6 +674,7 @@ namespace SpartaClips
         private static void DisposeRec(Recorder? r)
         {
             if (r == null) return;
+            if (IsFaulted(r)) { Quarantine(r, "failed on the GPU"); return; }
             lock (_disposeLock) _pendingDispose = _pendingDispose.ContinueWith(_ => { try { r.Dispose(); } catch { } }, TaskScheduler.Default);
         }
         // Recorder teardown runs off the caller's thread (never re-enter the library from its own callback) but a NEW
@@ -811,6 +813,16 @@ namespace SpartaClips
                         _ = Task.Run(async () => { try { await RotateAsync(); } finally { System.Threading.Interlocked.Exchange(ref _retargeting, 0); } });
                         return;
                     }
+                    // The pinned program CLOSED while being filmed: roll now so the buffer goes to sleep at once (the
+                    // recorder itself doesn't fail on a closed window — it kept "recording" nothing until the next
+                    // 2-minute rotation). The finished segment stays as prev, so the last minute can still be saved.
+                    if (w == IntPtr.Zero && _repRec != null && _capKind == "window" && !IsWindow(_capHwnd)
+                        && System.Threading.Interlocked.Exchange(ref _retargeting, 1) == 0)
+                    {
+                        DiagLog.Line("CLIP", "replay: pinned " + _pinProc + " closed");
+                        _ = Task.Run(async () => { try { await RotateAsync(); } finally { System.Threading.Interlocked.Exchange(ref _retargeting, 0); } });
+                        return;
+                    }
                 }
                 var h = GetForegroundWindow();
                 if (!IsCapturableApp(h)) { _focusDwell = 0; return; }   // our own window / desktop: keep the current target
@@ -898,7 +910,7 @@ namespace SpartaClips
                 {
                     Framerate = _dualOn ? 60 : _fps,   // dual-screen is locked to 60 fps
                     Bitrate = EffectiveMbps() * 1_000_000,
-                    IsHardwareEncodingEnabled = !_forceSwEncode,   // software fallback after a hardware-encode failure
+                    IsHardwareEncodingEnabled = !_forceSwEncode && !GpuSafeMode.Active,   // software after a hw-encode failure, or GPU-safe mode after a GPU fault
                     IsMp4FastStartEnabled = true,
                 },
                 AudioOptions = BuildAudioOptions(),
@@ -916,7 +928,7 @@ namespace SpartaClips
             {
                 try { if (_srcHwnd != IntPtr.Zero && IsWindow(_srcHwnd)) pin = _srcHwnd; } catch { }
                 if (pin == IntPtr.Zero && _pinProc.Length > 0) { _srcHwnd = FindAppWindow(_pinProc); pin = _srcHwnd; }   // pinned program reopened → new window
-                if (pin == IntPtr.Zero) DiagLog.Line("CLIP", "pinned window gone -> auto source" + (_pinProc.Length > 0 ? " (waiting for " + _pinProc + ")" : ""));
+                if (pin == IntPtr.Zero && _pinProc.Length == 0) DiagLog.Line("CLIP", "pinned window gone -> auto source");   // a pinned PROGRAM that is closed = the buffer sleeps (logged once in StartSegment)
             }
             // Dual-screen: composite the selected displays per the designer's layout (overrides resolution + game-window mode).
             if (_dualOn && pin == IntPtr.Zero) { _capKind = "dual"; ApplyDualLayout(opts); return opts; }
@@ -1098,6 +1110,12 @@ namespace SpartaClips
         private static async Task ArmCoreAsync(string? gameName)
         {
             if (_armed) return;
+            if (Breaker is { } br && DateTime.UtcNow < br.until)
+            {
+                DiagLog.Line("CLIP", "replay stays paused after GPU faults until " + br.until.ToLocalTime().ToString("HH:mm:ss") + " (breaker level " + br.level + ")");
+                return;   // _wantArmed stays set: TrayCore restarts the app to retry once the GPU answers again
+            }
+            if (Breaker is { } half) DiagLog.Line("CLIP", "replay retrying after GPU faults (breaker level " + half.level + ") — closes once a segment runs 15 s");
             try { await Task.WhenAny(RequestBorderlessCaptureAsync(), Task.Delay(2000)); } catch { }   // first segment must already be borderless
             try { if (_recording) Stop(); } catch { }
             await _repGate.WaitAsync();
@@ -1144,6 +1162,13 @@ namespace SpartaClips
 
         public static async Task SaveReplayAsync()
         {
+            if (!_armed && Breaker is { } bp)
+            {
+                int mins = Math.Max(1, (int)Math.Ceiling((bp.until - DateTime.UtcNow).TotalMinutes));
+                DiagLog.Line("CLIP", "save replay: the buffer is paused after a GPU fault — nothing to save");
+                Notify?.Invoke("gpupaused", "{\"minutes\":" + mins + "}");
+                return;
+            }
             if (!_armed) { DiagLog.Line("CLIP", "save replay: not armed (no buffer) — nothing to save"); Notify?.Invoke("noreplay", "{}"); return; }
             DiagLog.Line("CLIP", "save replay: capturing last " + _replayLen + "s");
             if (_chime) ClipChime.Play();   // instant "got it" the moment the hotkey lands — BEFORE the (slow) stop+finalize+stitch
@@ -1179,6 +1204,18 @@ namespace SpartaClips
                 if (_chat)           { chatTmp = Path.Combine(BufferDir, "chat_" + DateTime.Now.Ticks + ".wav"); _chatSide.DumpRing(chatTmp, _replayLen); }
                 gameTmp = Path.Combine(BufferDir, "game_" + DateTime.Now.Ticks + ".wav"); _gameSide.DumpRing(gameTmp, _replayLen);   // no-op without a game ring
                 string? cur = await StopSegmentAsync();
+                // Sleeping (pinned program closed): the last real segment may still be on disk for up to one rotation —
+                // "the game just closed, save that last minute" still works; otherwise say what the buffer is waiting for.
+                if (cur == null && _sleepingFor.Length > 0)
+                {
+                    if (!string.IsNullOrEmpty(_bufPrev) && File.Exists(_bufPrev)) { cur = _bufPrev; _bufPrev = ""; }
+                    else
+                    {
+                        DiagLog.Line("CLIP", "save replay: sleeping until " + _sleepingFor + " opens — nothing to save");
+                        Notify?.Invoke("pinwaiting", Newtonsoft.Json.JsonConvert.SerializeObject(new { app = _sleepingFor }));
+                        TryDelete(micTmp); TryDelete(chatTmp); return;
+                    }
+                }
                 if (cur == null) { Notify?.Invoke("trimfail", "{}"); StartSegment(); TryDelete(micTmp); TryDelete(chatTmp); return; }
                 string src = SourceWindowTitle();   // a pinned source window names the replay after the pinned app
                 string capTitle = _capKind == "window" && IsWindow(_capHwnd) ? WindowTitle(_capHwnd) : "";
@@ -1228,7 +1265,11 @@ namespace SpartaClips
             {
                 if (!_armed) return;
                 string? finished = await StopSegmentAsync();
-                TryDelete(_bufPrev); _bufPrev = finished ?? "";
+                // Sleeping (pinned program closed) with nothing new recorded: keep the last real segment for 10 minutes so
+                // a replay of the session's end can still be saved, instead of dropping it at the first idle rotation.
+                bool keepPrev = finished == null && _sleepingFor.Length > 0 && !string.IsNullOrEmpty(_bufPrev) && File.Exists(_bufPrev)
+                                && DateTime.UtcNow - File.GetLastWriteTimeUtc(_bufPrev) < TimeSpan.FromMinutes(10);
+                if (!keepPrev) { TryDelete(_bufPrev); _bufPrev = finished ?? ""; }
                 StartSegment();
             }
             catch (Exception ex) { DiagLog.Line("CLIP", "rotate err: " + ex.Message); }
@@ -1242,29 +1283,190 @@ namespace SpartaClips
             _segDone = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var tcs = _segDone; string p = _bufCur;
             WaitForPendingDispose();
-            var rec = Recorder.CreateRecorder(BuildOptions());
+            if (Breaker is { } pause && DateTime.UtcNow < pause.until)
+            {
+                // A rotation/save right after a GPU fault (e.g. a stuck segment) must not rebuild the encoder either.
+                _repRec = null; tcs.TrySetResult(p);
+                DiagLog.Line("CLIP", "replay segment not started: paused after a GPU fault until " + pause.until.ToLocalTime().ToString("HH:mm:ss"));
+                _ = Task.Run(async () => { try { await DisarmCoreAsync(); } catch { } });
+                return;
+            }
+            var opts = BuildOptions();
+            // A PINNED program that isn't running = nothing to record: the buffer SLEEPS (no recorder, no encoder) until
+            // TrackForeground sees it open (2 s poll → RotateAsync → here again). before: it filmed the desktop meanwhile
+            // — for a tray app that is days of encoding an idle, silent screen, exactly the state ScreenRecorderLib 7.x
+            // handles badly (it Flush()es the hardware encoder every 100 unchanged frames and starves the writer of audio;
+            // upstream issue #374: stalled encoder queue, 0xc00d36b5 "not accepting further input", Stop hanging). This
+            // PC logged 32 of those errors in 5 days of waiting, then the encoder wedged and took the AMD driver with it.
+            if (_srcMode == "window" && _pinProc.Length > 0 && _capKind != "window" && !_dualOn)
+            {
+                _repRec = null; tcs.TrySetResult(p);
+                if (_sleepingFor != _pinProc) DiagLog.Line("CLIP", "replay sleeping: " + _pinProc + " is not running — nothing is recorded until it opens");
+                _sleepingFor = _pinProc;
+                return;
+            }
+            if (_sleepingFor.Length > 0) { DiagLog.Line("CLIP", "replay awake: recording " + _sleepingFor); _sleepingFor = ""; }
+            // Check there is something to capture BEFORE building a recorder (each build creates a D3D device + a GPU
+            // encoder session — on a driver that just timed out, every one of those re-triggered the AMD timeout).
+            // Display mode with no display the library can see = the driver isn't back yet: a GPU fault, no recorder.
+            string? noSource = null;
+            if (_capKind == "display" && !_dualOn)
+            {
+                try { if (Recorder.GetDisplays().Count == 0) noSource = "no display is available (graphics driver not ready)"; }
+                catch (Exception ex) { noSource = "display list failed: " + ex.Message; }
+            }
+            if (noSource != null)
+            {
+                _repRec = null; tcs.TrySetResult(p);
+                ReplayFailingSince ??= DateTime.UtcNow;
+                DiagLog.Line("CLIP", "replay segment not started: " + noSource);
+                _ = Task.Run(() => RestartFailedSegmentAsync(null, gpu: true));
+                return;
+            }
+            var rec = Recorder.CreateRecorder(opts);
             SyncGameRing();
             if (_chat && !_chatSide.RingActive) _chatSide.StartRing(GameRingSeconds);   // chat app (e.g. Discord) opened after arming
             _repRec = rec;
-            rec.OnRecordingComplete += (s, e) => { ReplayFailingSince = null; tcs.TrySetResult(e.FilePath); };
+            rec.OnRecordingComplete += (s, e) => { ReplayFailingSince = null; CloseBreaker(); tcs.TrySetResult(e.FilePath); };
             // A segment dying mid-buffer (e.g. the pinned source window was closed) used to go completely unobserved —
             // the "armed" replay was silently dead until the next rotation (≥120 s). Log it and roll a fresh segment
             // (BuildOptions re-resolves the source, falling back to auto if the pinned window is gone).
             rec.OnRecordingFailed += (s, e) =>
             {
+                bool gpu = IsGpuFault(e.Error);
+                if (gpu) MarkFaulted(rec);   // never touched again: Stop/Dispose on it crashed the app (see Quarantine)
                 tcs.TrySetResult(p);
                 ReplayFailingSince ??= DateTime.UtcNow;
-                DiagLog.Line("CLIP", "replay segment failed: " + (e.Error ?? "?") + " — restarting buffer");
-                _ = Task.Run(() => RestartFailedSegmentAsync(rec));
+                DiagLog.Line("CLIP", "replay segment failed: " + (e.Error ?? "?") + (gpu ? " [GPU fault]" : "") + " — restarting buffer");
+                _ = Task.Run(() => RestartFailedSegmentAsync(rec, gpu));
             };
-            // A segment still running 15 s in means the buffer is healthy again — clear the dead flag then, not only when a
-            // segment finishes (a rotation is 2 min away; one transient failure must not look like a dead buffer).
-            if (ReplayFailingSince != null)
-                _ = Task.Delay(15_000).ContinueWith(_ => { if (ReferenceEquals(_repRec, rec) && !tcs.Task.IsCompleted) ReplayFailingSince = null; }, TaskScheduler.Default);
+            // A segment still running 15 s in means the buffer is healthy again — clear the dead flag + the GPU fault
+            // count + a half-open breaker then, not only when a segment finishes (a rotation is 2 min away).
+            if (ReplayFailingSince != null || BreakerFileExists())
+                _ = Task.Delay(15_000).ContinueWith(_ =>
+                {
+                    if (!ReferenceEquals(_repRec, rec) || tcs.Task.IsCompleted) return;
+                    ReplayFailingSince = null; CloseBreaker();
+                    
+                }, TaskScheduler.Default);
             _segStart[p] = DateTime.UtcNow;   // real start time → the replay join keeps the gap between segments
             foreach (var k in _segStart.Keys) if (k != p && !File.Exists(k)) _segStart.TryRemove(k, out _);
             rec.Record(p);
         }
+#if CDP_HOOK
+        /// <summary>Test (-TestHooks builds): the LIVE replay recorder reports a GPU failure, exactly as the library would.</summary>
+        internal static void TestInjectGpuFault()
+        {
+            var rec = _repRec; var tcs = _segDone; string p = _bufCur;
+            if (rec == null || tcs == null) { DiagLog.Line("CLIP", "test: no live recorder to fail"); return; }
+            MarkFaulted(rec); tcs.TrySetResult(p); ReplayFailingSince ??= DateTime.UtcNow;
+            DiagLog.Line("CLIP", "replay segment failed: Unspecified error (test injection) [GPU fault] — restarting buffer");
+            _ = Task.Run(() => RestartFailedSegmentAsync(rec, true));
+        }
+#endif
+
+        private static volatile string _sleepingFor = "";   // pinned program the buffer is waiting for ("" = recording / not pinned)
+        /// <summary>The pinned program the replay buffer is sleeping for, or "".</summary>
+        public static string SleepingFor => _armed ? _sleepingFor : "";
+
+        // ── GPU faults: never re-touch a recorder that died on the GPU, back off, then pause behind a breaker ──
+        // 2026-11-30 (RX 7900 XTX, June AMD driver): after a driver timeout the buffer kept rebuilding its screen capture
+        // + AMF encoder every 30 s; each rebuild re-triggered "AMD driver timeout" and a multi-second system freeze until
+        // the app was closed; and disposing a recorder that failed on the dead device crashed the app (AccessViolation in
+        // ScreenRecorderLib's RecordingManager destructor, 22:19:01).
+        private static readonly HashSet<Recorder> _faulted = new(ReferenceEqualityComparer.Instance);
+        private static readonly List<Recorder> _quarantine = new();   // strong refs: no finalizer ever runs their native dtor
+        private static void CloseBreaker()
+        {
+            var b = Breaker; if (b == null) return;
+            TryDelete(BreakerPath);
+            DiagLog.Line("CLIP", "replay recording healthily again after the GPU fault — fault count cleared");
+            if (b.Value.level > 0) { try { BreakerRecovered?.Invoke(); } catch { } }
+        }
+        internal const int BreakerTrips = 3;
+        private static readonly int[] BreakerPauseMin = { 2, 5, 10, 30 };
+        internal static bool IsGpuFault(string? err)
+        {
+            string e = (err ?? "").ToLowerInvariant();
+            return e.Contains("unspecified error") || e.Contains("directx") || e.Contains("device") || e.Contains("no valid recording sources")
+                || e.Contains("0x887a0005") || e.Contains("0x887a0006") || e.Contains("0x887a0007") || e.Contains("0x887a0020")
+                || e.Contains("0x80004005") || e.Contains("0xc00d36b5") || e.Contains("amf") || e.Contains("not accepting further input");
+        }
+        private static void MarkFaulted(Recorder r) { lock (_faulted) _faulted.Add(r); }
+        private static bool IsFaulted(Recorder r) { lock (_faulted) return _faulted.Contains(r); }
+        private static void Quarantine(Recorder r, string why)
+        {
+            int n; lock (_quarantine) { if (_quarantine.Contains(r)) return; _quarantine.Add(r); n = _quarantine.Count; }
+            NativeStuckSince ??= DateTime.UtcNow;   // the memory guard recycles at the next safe moment — the clean release
+            DiagLog.Line("CLIP", "recorder " + why + " — set aside without touching it (" + n + " held until the app restarts)");
+        }
+
+        // The fault state lives on DISK so a recycle/crash restart can't reset the count or skip the wait.
+        // Content: "<level> <run> <untilUtcTicks>". level 0 = short retries (30 s, 60 s) after the 1st/2nd fault; the 3rd
+        // fault in a row opens the breaker (level 1+: 2, 5, 10, 30 min). Once open, any failed retry goes one level up.
+        internal static string BreakerPath => Path.Combine(AppConfig.Dir, ".replay-breaker");
+        private static bool BreakerFileExists() { try { return File.Exists(BreakerPath); } catch { return false; } }
+        /// <summary>Pending GPU-fault wait (level, consecutive faults, retry time), or null when healthy.</summary>
+        public static (int level, int run, DateTime until)? Breaker
+        {
+            get
+            {
+                try
+                {
+                    if (!File.Exists(BreakerPath)) return null;
+                    var a = File.ReadAllText(BreakerPath).Trim().Split(' ');
+                    return (int.Parse(a[0]), int.Parse(a[1]), new DateTime(long.Parse(a[2]), DateTimeKind.Utc));
+                }
+                catch { return null; }
+            }
+        }
+        internal static void WriteBreaker(int level, int run, DateTime until)
+        {
+            try { Directory.CreateDirectory(AppConfig.Dir); File.WriteAllText(BreakerPath, level + " " + run + " " + until.Ticks); } catch { }
+        }
+        /// <summary>Retry now (the caller restarts the app so the retry runs in a clean process).</summary>
+        public static void BreakerRetryNow() { if (Breaker is { } b) WriteBreaker(b.level, b.run, DateTime.UtcNow); }
+        /// <summary>The GPU isn't ready at retry time — wait another minute at the same level.</summary>
+        public static void BreakerDefer(TimeSpan by) { if (Breaker is { } b) WriteBreaker(b.level, b.run, DateTime.UtcNow + by); }
+        public static bool BreakerOpen => Breaker is { level: > 0 };
+        /// <summary>Fired when the breaker closes after it had opened (the buffer recorded healthily again).</summary>
+        public static event Action? BreakerRecovered;
+
+        private static void RecordGpuFault()
+        {
+            if (GpuSafeMode.Enter("a recorder failed on the GPU")) Notify?.Invoke("gpusafe", "{}");
+            var b = Breaker;
+            int level = b?.level ?? 0, run = (b?.run ?? 0) + 1;
+            if (level > 0 || run >= BreakerTrips)
+            {
+                level = Math.Min(level + 1, BreakerPauseMin.Length);
+                int min = BreakerPauseMin[level - 1];
+                WriteBreaker(level, run, DateTime.UtcNow.AddMinutes(min));
+                DiagLog.Line("CLIP", "replay paused: GPU fault " + run + " in a row — not touching the GPU encoder for " + min + " min (breaker level " + level + ")");
+                Notify?.Invoke("gpupaused", "{\"minutes\":" + min + "}");
+            }
+            else
+            {
+                int sec = run == 1 ? 30 : 60;
+                WriteBreaker(0, run, DateTime.UtcNow.AddSeconds(sec));
+                DiagLog.Line("CLIP", "GPU fault " + run + "/" + BreakerTrips + " — replay waits " + sec + " s, then retries in a fresh process");
+            }
+        }
+
+        /// <summary>Can a fresh D3D11 hardware device be created right now? (5 s cap — a hung driver can block it.)</summary>
+        public static bool ProbeGpu()
+        {
+            var t = Task.Run(() =>
+            {
+                int hr = D3D11CreateDevice(IntPtr.Zero, 1 /*HARDWARE*/, IntPtr.Zero, 0x20 /*BGRA*/, IntPtr.Zero, 0, 7, out var dev, out _, out var ctx);
+                if (ctx != IntPtr.Zero) Marshal.Release(ctx);
+                if (dev != IntPtr.Zero) Marshal.Release(dev);
+                return hr >= 0 && dev != IntPtr.Zero;
+            });
+            try { return t.Wait(5000) && t.Result; } catch { return false; }
+        }
+        [DllImport("d3d11.dll")] private static extern int D3D11CreateDevice(IntPtr adapter, int driverType, IntPtr software, uint flags,
+            IntPtr featureLevels, uint numFeatureLevels, uint sdkVersion, out IntPtr device, out int featureLevel, out IntPtr context);
 
         // Replace a dead segment recorder (identity-checked: a rotate/save may already have rolled a new one).
         // The damp keeps a persistently-failing source (display unplugged) from spinning restart loops. It BACKS OFF
@@ -1272,13 +1474,36 @@ namespace SpartaClips
         // "Failed to initialize DirectX" and the old fixed 1 s retry built ~30 recorders in a minute, each leaving
         // AMF worker threads behind. A failure after a quiet minute starts the ladder over at 1 s.
         private static int _segFailRun; private static DateTime _segFailLast;
-        private static async Task RestartFailedSegmentAsync(Recorder failed)
+        // GPU-class failures take their own slower ladder (30 s, 60 s) and the 3rd in a row opens the breaker instead of
+        // rebuilding the capture + encoder again.
+        private static async Task RestartFailedSegmentAsync(Recorder? failed, bool gpu = false)
         {
             var now = DateTime.UtcNow;
-            _segFailRun = now - _segFailLast < TimeSpan.FromSeconds(60) ? Math.Min(_segFailRun + 1, 6) : 0;
-            _segFailLast = now;
-            int delayMs = Math.Min(30_000, 1000 << _segFailRun);
-            if (_segFailRun > 0) DiagLog.Line("CLIP", "replay segment keeps failing — retrying in " + delayMs / 1000 + " s");
+            int delayMs;
+            if (gpu)
+            {
+                // No in-process rebuild after a GPU fault: record it on disk, pause, and let TrayCore retry in a FRESH
+                // process once the wait is over and a test D3D device can be created (an in-place retry kept the stale
+                // device state — 2026-11-15 it failed for 14 h in-process while a fresh process recorded at once).
+                await _repGate.WaitAsync();
+                try
+                {
+                    if (!_armed || !ReferenceEquals(_repRec, failed)) return;
+                    _repRec = null; _segDone = null;
+                    if (failed != null) Quarantine(failed, "failed on the GPU");
+                    RecordGpuFault();
+                }
+                finally { _repGate.Release(); }
+                _ = Task.Run(async () => { try { await DisarmCoreAsync(); } catch { } });   // _wantArmed stays: the retry re-arms
+                return;
+            }
+            else
+            {
+                _segFailRun = now - _segFailLast < TimeSpan.FromSeconds(60) ? Math.Min(_segFailRun + 1, 6) : 0;
+                _segFailLast = now;
+                delayMs = Math.Min(30_000, 1000 << _segFailRun);
+                if (_segFailRun > 0) DiagLog.Line("CLIP", "replay segment keeps failing — retrying in " + delayMs / 1000 + " s");
+            }
             await Task.Delay(delayMs);
             await _repGate.WaitAsync();
             try
@@ -1301,6 +1526,7 @@ namespace SpartaClips
         {
             var rec = _repRec; var tcs = _segDone; _repRec = null; _segDone = null;
             if (rec == null || tcs == null) return null;
+            if (IsFaulted(rec)) { Quarantine(rec, "failed on the GPU"); return tcs.Task.IsCompleted ? tcs.Task.Result : null; }   // never Stop() it
             // Never stop a recorder that's still starting up: ScreenRecorderLib stopped within its first few hundred ms
             // leaks most of its capture/encoder resources (measured: ~60 handles per session at 300 ms vs ~4 at 600+ ms)
             // — rapid focus switching / a save right after a roll hit exactly that window, segment after segment.
@@ -1327,9 +1553,11 @@ namespace SpartaClips
             if (finished) DisposeRec(rec);   // the next StartSegment waits for this to finish
             else
             {
-                // A stuck recorder may also hang in Dispose — tear it down on its own thread, OUTSIDE the dispose chain, so
-                // it can never delay the next recorder. Its half-written file is unusable (no moov); the next sweep removes it.
-                var stuck = rec; _ = Task.Run(() => { try { stuck.Dispose(); } catch { } });
+                // A stuck recorder is never disposed: its native teardown runs against the wedged GPU and can crash the
+                // process (2026-11-30 22:19 AccessViolation in RecordingManager's destructor) or hang. Quarantine it; the
+                // memory guard recycles the process, which is the only clean release. Counts toward the GPU breaker.
+                Quarantine(rec, "stuck in the encoder");
+                RecordGpuFault();
                 // Its native half never comes back: the encoder threads stay parked on a GPU sync object and keep every
                 // buffer they own. Measured 2026-11-15: one AMD H.264 encoder stuck this way held a single zeroed 4 GB
                 // heap block + 70 idle amdxx64 worker threads (app at 5 GB). No in-process call frees it — TrayCore's
