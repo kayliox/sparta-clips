@@ -90,6 +90,7 @@
       ensureThumb:      (n)          => call(b => b.EnsureThumb(String(n))),
       ensureClipInfo:   (n)          => call(b => b.EnsureClipInfo(String(n))),
       ensureHevcProxy:  (n)          => call(b => b.EnsureHevcProxy(String(n))),
+    ensureScrubProxy: (n)          => call(b => b.EnsureScrubProxy(String(n))),
       deleteMic:        (n)          => call(b => b.DeleteMic(String(n))),
       deleteChat:       (n)          => call(b => b.DeleteChat(String(n))),
       renameClip:       (o, n)       => call(b => b.RenameClip(String(o), String(n))),
@@ -1943,7 +1944,7 @@
         _seeking = false;
         if (_seekPending >= 0) { const p = _seekPending; _seekPending = -1; scrubSeek(p); return; }   // fulfil the latest coalesced target
         if (_trimPin >= 0) { _t = _trimPin; updatePlayheads(); return; }   // dragging a trim handle: the playhead rides the handle, not the keyframe the preview landed on
-        _t = _video.currentTime || 0; updatePlayheads(); if (_playing) { syncMic(); syncChat(); }
+        _t = _video.currentTime || 0; updatePlayheads(); _lastTimeStr = ""; updatePlayBtn(); if (_playing) { syncMic(); syncChat(); }
       });
       _video.addEventListener("click", () => { const willPlay = _video.paused; togglePlay(); clipFlash(willPlay); });
       _video.addEventListener("error", () => {
@@ -1989,7 +1990,7 @@
   }
   // Reminder chip for high-res HEVC clips without an OS HEVC codec (previewed via a one-time H.264 conversion). Shown once the codec is known.
   function updateHevcWarn() {
-    const el = $("#clipHevcWarn"); if (!el) return;
+    const el = $("#clipHevcWarn"); if (!el || el.dataset.scrub) return;   // the scrub-copy note owns the chip while it shows
     const info = infoMem[_clipName];
     const slow = !!(info && info.codec === "hevc" && info.height > 1080 && _hevcNative === false);   // only when we fall back to the H.264 conversion
     el.hidden = !slow;
@@ -2011,7 +2012,7 @@
       try { v.pause(); v.removeAttribute("src"); v.load(); } catch {}
       clipsNative.ensureHevcProxy(name);
     } else {
-      _clipSrcMode = "direct"; showClipPreparing(false);
+      _clipSrcMode = "direct"; showClipPreparing(false); scrubNote(null);
       try { v.src = clipUrl(name); v.load(); } catch {}
       try { v.currentTime = 0; } catch {}
       v.volume = Math.max(0, Math.min(1, _vidVol / 100));
@@ -2028,13 +2029,16 @@
   };
   function snapKf(t) {
     const a = _clipKfs; if (!a || a.length === 0) return t;
-    if (t <= a[0]) return a[0];
-    if (t >= a[a.length - 1]) return a[a.length - 1];
+    if (t <= a[0]) return kfNear(t, a[0]);
+    if (t >= a[a.length - 1]) return kfNear(t, a[a.length - 1]);
     let lo = 0, hi = a.length - 1;
     while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < t) lo = m + 1; else hi = m; }
     const hiV = a[lo], loV = a[lo - 1];
-    return (t - loV) <= (hiV - t) ? loV : hiV;
+    return kfNear(t, (t - loV) <= (hiV - t) ? loV : hiV);
   }
+  // Snapping exists so the playhead lands where the picture lands — it must never drag the playhead seconds away from
+  // where the user put it (one keyframe at 0:00 pulled EVERY seek back to the start).
+  function kfNear(t, k) { return Math.abs(k - t) <= 1.5 ? k : t; }
   function micUrl(name) { return clipUrl(name.replace(/\.mp4$/i, "") + ".mic.wav"); }
   function chatUrl(name) { return clipUrl(name.replace(/\.mp4$/i, "") + ".chat.wav"); }
   function clipSelActive() { const dur = _clipDur || 0; return dur > 0 && (_clipIn > 0.05 || _clipOut < dur - 0.05); }
@@ -2770,7 +2774,42 @@
   { const b = $("#clipBack"); if (b) b.addEventListener("click", closeClipPage); }
   window.onClipKeyframes = (name, arr) => {
     if (name !== _clipName) return;
-    _clipKfs = Array.isArray(arr) ? arr.filter(x => typeof x === "number" && x >= 0).sort((a, b) => a - b) : [];
+    const kfs = Array.isArray(arr) ? arr.filter(x => typeof x === "number" && x >= 0).sort((a, b) => a - b) : [];
+    if (_clipSrcMode === "scrub") return;   // already on the scrub copy: its own keyframes are in use
+    _clipKfs = kfs;
+    // A <video> can only be entered at a keyframe. A raw hardware recording can have ONE for the whole clip (AMD driver
+    // 32.0.32029: 1 keyframe in 96 s) — every seek then fell back to 0:00 and the playhead stuck at the start. Such a
+    // clip plays from its 720p scrub copy (a keyframe every 20 frames); trims and exports still use the original.
+    if (_clipSrcMode === "direct" && kfSparse(kfs, _clipDur)) {
+      _clipSrcMode = "scrub-wait"; scrubNote("Preparing smooth scrubbing…", "This recording has very few keyframes, so it cannot be scrubbed directly. Sparta Clips is preparing a preview copy for the editor. Your clip itself is not changed.");
+      clipsNative.ensureScrubProxy(name);
+    }
+  };
+  function kfSparse(kfs, dur) {
+    if (!kfs || !kfs.length || !(dur >= 6)) return false;
+    let gap = kfs[0], last = kfs[0];
+    for (const t of kfs) { gap = Math.max(gap, t - last); last = t; }
+    return Math.max(gap, dur - last) > 10;   // keep in step with ClipFfmpeg.SparseKeyframes
+  }
+  function scrubNote(text, tip) {
+    const el = $("#clipHevcWarn"); if (!el) return;
+    if (!text) { if (el.dataset.scrub) { el.hidden = true; delete el.dataset.scrub; } return; }
+    el.dataset.scrub = "1"; el.textContent = text; el.title = tip || ""; el.hidden = false;
+  }
+  window.onClipScrubProxy = (name, url, kfs) => {
+    const pg = $("#clipPage"); if (!pg || pg.hidden || name !== _clipName || _clipSrcMode !== "scrub-wait") return;
+    const v = ensureVideo(); if (!v) return;
+    if (!url) {   // could not be built: stay on the original, never snap to a far-away keyframe (see snapKf)
+      _clipSrcMode = "direct"; scrubNote("⚠ Scrubbing is slow for this clip", "This recording has very few keyframes and a preview copy could not be made, so jumping around in it is slow."); return;
+    }
+    const at = _t || v.currentTime || 0, wasPlaying = !v.paused;
+    _clipSrcMode = "scrub"; scrubNote(null);
+    _clipKfs = Array.isArray(kfs) ? kfs.filter(x => typeof x === "number" && x >= 0).sort((a, b) => a - b) : [];
+    _seeking = false; _seekPending = -1;
+    const land = () => { v.removeEventListener("loadedmetadata", land); try { v.currentTime = at; } catch {} _t = at; updatePlayheads(); if (wasPlaying) v.play().catch(() => {}); };
+    v.addEventListener("loadedmetadata", land);
+    try { v.pause(); v.src = url; v.load(); } catch {}
+    v.volume = Math.max(0, Math.min(1, _vidVol / 100));
   };
   // (Playback clock is now driven by the <video> element's own events + a rAF loop — see ensureVideo / startClipClock.)
   // The trim timeline doubles as the scrub bar (before: a separate seek slider above it did the dragging). Press +
@@ -2832,6 +2871,7 @@
         tl.classList.remove("scrubbing"); document.body.classList.remove("clip-scrubbing");
         if (stuck) seekExact(t);   // released on a trim edge → exactly on it (no keyframe snap away)
         else { _t = snapKf(t); _seekPending = -1; _atEnd = false; if (_video) { try { _video.currentTime = _t; } catch {} } updatePlayheads(); }
+        _lastTimeStr = ""; updatePlayBtn();   // the readout shows where the playhead really is (it was written directly while dragging)
         if (_video && wasPlaying) _video.play().catch(() => {});
         kickGlide();   // finish the slide onto the final position, then hand back to direct drawing
       };

@@ -629,13 +629,13 @@ namespace SpartaClips
                 if (!File.Exists(final)) return name;
                 string temp = Path.Combine(Av1TempDir, name);
                 try { if (File.Exists(temp)) File.Delete(temp); } catch { }
-                File.Move(final, temp);
+                if (!ClipFfmpeg.MoveWithRetry(final, temp)) { Notify?.Invoke("av1fail", "{}"); return name; }   // logged; the H.264 stays
                 bool done = await Av1Transcoder.EnsureAsync() && await Av1Transcoder.EncodeAsync(temp, final, Av1Kbps, _av1ForceSw, fast: true);
                 if (done) { try { File.Delete(temp); } catch { } }
                 else { try { if (!File.Exists(final) && File.Exists(temp)) File.Move(temp, final); } catch { } Notify?.Invoke("av1fail", "{}"); }
                 return name;
             }
-            catch { return name; }
+            catch (Exception ex) { DiagLog.Line("CLIP", "replay av1 err: " + ex.Message); return name; }
         }
 
         // Eagerly build the smooth-scrubbing preview proxy the moment a clip is saved, so opening it in the editor is
@@ -653,6 +653,9 @@ namespace SpartaClips
                     {
                         double dur = ClipLibrary.Mp4DurationSeconds(fullPath);
                         if (dur > MaxEagerProxySec) { DiagLog.Line("CLIP", "proxy deferred (long clip " + (int)dur + "s)"); return; }
+                        // Only clips the editor cannot scrub directly (too few keyframes) get the 720p scrub proxy. before:
+                        // EVERY saved clip was transcoded here (~30 s of x264 while the game runs) and nothing ever used it.
+                        if (!await ClipFfmpeg.SparseKeyframesAsync(fullPath)) return;
                         await ClipFfmpeg.EnsureProxyAsync(fullPath);
                     }
                     catch { }
@@ -1177,7 +1180,7 @@ namespace SpartaClips
             DiagLog.Line("CLIP", "save replay: capturing last " + _replayLen + "s");
             if (_chime) ClipChime.Play();   // instant "got it" the moment the hotkey lands — BEFORE the (slow) stop+finalize+stitch
             Notify?.Invoke("saving", "{}");   // → gallery shows an optimistic "saving" card immediately (resolves on "saved")
-            string gameTmp = "";
+            string gameTmp = "", workPath = "";
             // Bounded: a save that can't get the buffer within 45 s says so instead of silently never happening.
             if (!await _repGate.WaitAsync(TimeSpan.FromSeconds(45)))
             {
@@ -1224,19 +1227,44 @@ namespace SpartaClips
                 string src = SourceWindowTitle();   // a pinned source window names the replay after the pinned app
                 string capTitle = _capKind == "window" && IsWindow(_capHwnd) ? WindowTitle(_capHwnd) : "";
                 string game = src.Length > 0 ? src : !string.IsNullOrWhiteSpace(_repGame) ? _repGame! : capTitle.Length > 0 ? capTitle : ForegroundAppName();   // else the foreground game when not launcher-launched
-                string? outName = await ComposeLastSeconds(_bufPrev, cur, _replayLen, game);
+                var (outName0, work, leadIn) = await ComposeLastSeconds(_bufPrev, cur, _replayLen, game);
+                string? outName = outName0; workPath = work;
                 // keep the just-stopped segment as the new prev so coverage continues, then roll a fresh current
                 TryDelete(_bufPrev); _bufPrev = cur; StartSegment();
                 double syncLag = 0;   // measured game-track correction — mic/chat were dumped at the same instant, so they share it
                 if (outName != null && File.Exists(gameTmp))
                 {
                     // Sync reference = the raw segment just stopped (`cur`, still on disk as _bufPrev): it is the clip's tail.
-                    string clipPath = Path.Combine(ClipsDir, outName);
                     double vid = 0, curLen = 0;
-                    try { vid = ClipLibrary.Mp4DurationSeconds(clipPath); curLen = ClipLibrary.Mp4DurationSeconds(cur); } catch { }
-                    syncLag = (await ClipFfmpeg.AlignAndReplaceAudioAsync(clipPath, gameTmp, alignEnd: true,
+                    try { vid = ClipLibrary.Mp4DurationSeconds(work); curLen = ClipLibrary.Mp4DurationSeconds(cur); } catch { }
+                    syncLag = (await ClipFfmpeg.AlignAndReplaceAudioAsync(work, gameTmp, alignEnd: true,
                         syncRef: curLen > 0 && vid > 0 ? cur : null, syncRefOffset: Math.Max(0, vid - curLen))).lag;
                 }
+                // Finish the video and only THEN put it in the clips folder. AV1 mode converts (and trims the lead-in);
+                // an H.264 clip with too few keyframes is rebuilt with regular ones (else it cannot be cut to length or
+                // scrubbed); a healthy H.264 clip is just moved.
+                if (outName != null && !string.Equals(work, Path.Combine(ClipsDir, outName), StringComparison.OrdinalIgnoreCase))
+                {
+                    string final0 = Path.Combine(ClipsDir, outName);
+                    if (leadIn > 0.75) DiagLog.Line("CLIP", "replay: " + leadIn.ToString("0.0") + " s of extra footage before the cut (the recording has too few keyframes) — trimming it");
+                    bool placed = false;
+                    if (Av1Mode)
+                    {
+                        Notify?.Invoke("transcoding", "{}");
+                        try { placed = await Av1Transcoder.EnsureAsync() && await Av1Transcoder.EncodeAsync(work, final0, Av1Kbps, _av1ForceSw, fast: true, trimStart: leadIn); }
+                        catch (Exception ex) { DiagLog.Line("CLIP", "replay av1 err: " + ex.Message); }
+                        if (!placed) { DiagLog.Line("CLIP", "replay: AV1 conversion failed — keeping H.264"); Notify?.Invoke("av1fail", "{}"); }
+                    }
+                    if (!placed && (leadIn > 0.75 || await ClipFfmpeg.SparseKeyframesAsync(work)))
+                    {
+                        placed = await ClipFfmpeg.ReencodeH264Async(work, final0, leadIn);
+                        DiagLog.Line("CLIP", placed ? "replay: H.264 rebuilt with a keyframe every 2 s" : "replay: keyframe rebuild failed — saving the raw recording");
+                    }
+                    if (!placed) placed = ClipFfmpeg.MoveWithRetry(work, final0);
+                    TryDelete(work);
+                    if (!placed) outName = null;
+                }
+                else if (outName != null && Av1Mode) { Notify?.Invoke("transcoding", "{}"); outName = await TranscodeReplayAv1(outName); }   // no-ffmpeg fallback path
                 // The mic/chat rings hold replayLen seconds, but the clip can be SHORTER (follow-focus starts a fresh
                 // segment; a size change drops the previous one). Both end at the save point → keep only the tail that
                 // matches the video. before: a 21 s replay got a 60 s chat track, ~39 s out of sync.
@@ -1245,7 +1273,6 @@ namespace SpartaClips
                     double vid = 0; try { vid = ClipLibrary.Mp4DurationSeconds(Path.Combine(ClipsDir, outName)); } catch { }
                     if (vid > 0) { FitSidecar(micTmp, vid, syncLag); FitSidecar(chatTmp, vid, syncLag); }
                 }
-                if (outName != null && Av1Mode) { Notify?.Invoke("transcoding", "{}"); outName = await TranscodeReplayAv1(outName); }
                 if (outName != null)
                 {
                     string final = Path.Combine(ClipsDir, outName);
@@ -1256,7 +1283,7 @@ namespace SpartaClips
                 else { TryDelete(micTmp); TryDelete(chatTmp); Notify?.Invoke("trimfail", "{}"); }
             }
             catch (Exception ex) { DiagLog.Line("CLIP", "save replay err: " + ex.Message); Notify?.Invoke("trimfail", "{}"); try { if (_armed) StartSegment(); } catch { } }
-            finally { TryDelete(gameTmp); _repGate.Release(); }
+            finally { TryDelete(gameTmp); TryDelete(workPath.StartsWith(BufferDir, StringComparison.OrdinalIgnoreCase) ? workPath : null); _repGate.Release(); }
         }
 
         private static async Task RotateAsync()
@@ -1586,7 +1613,11 @@ namespace SpartaClips
 
         // Stitch the last N seconds (prev tail + current) into a Game_…_replay.mp4. Returns the new name, or null.
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _segStart = new();
-        private static async Task<string?> ComposeLastSeconds(string prev, string cur, int n, string? game)
+        // Returns (clip name, the file it was built into, lead-in seconds). The ffmpeg path builds into the PRIVATE buffer
+        // folder, not the clips folder: the moment a new .mp4 appeared there, the gallery (folder watcher → thumbnail,
+        // keyframe probe, preview) opened it, and the next steps (game-audio mux, AV1 conversion) hit "being used by
+        // another process" and were skipped — the clip stayed as the raw recording (2026-12-09…13: 16 clips).
+        private static async Task<(string? name, string work, double leadIn)> ComposeLastSeconds(string prev, string cur, int n, string? game)
         {
             double prevSpan = !string.IsNullOrEmpty(prev) && _segStart.TryGetValue(prev, out var ps) && _segStart.TryGetValue(cur, out var cs)
                 ? (cs - ps).TotalSeconds : 0;
@@ -1597,8 +1628,13 @@ namespace SpartaClips
             // Primary: ffmpeg concat + STREAM COPY — exact capture quality, instant, can't fail on encode, and never
             // leaves a partial in the gallery (temp → validate → atomic move). Replaces the old MediaComposition
             // re-encode that produced low-bitrate / 0-byte clips.
-            if (ClipFfmpeg.Ready && await ClipFfmpeg.ConcatLastSecondsAsync(prev, cur, n, outPath, prevSpan))
-            { DiagLog.Line("CLIP", "replay (ff) -> " + outName); return outName; }
+            if (ClipFfmpeg.Ready)
+            {
+                string work = Path.Combine(BufferDir, "work_" + DateTime.Now.Ticks + ".mp4");
+                var (cok, lead) = await ClipFfmpeg.ConcatLastSecondsAsync(prev, cur, n, work, prevSpan);
+                if (cok) { DiagLog.Line("CLIP", "replay (ff) -> " + outName); return (outName, work, lead); }
+                TryDelete(work);
+            }
 
             // Fallback (ffmpeg not yet downloaded): MediaComposition stitch → H.264. Validated; deletes any orphan.
             Windows.Storage.StorageFile? created = null;
@@ -1623,7 +1659,7 @@ namespace SpartaClips
                     comp.Clips.Add(prevClip); comp.Clips.Add(curClip);
                 }
                 else comp.Clips.Add(curClip);
-                if (comp.Duration.TotalSeconds < 0.2) return null;
+                if (comp.Duration.TotalSeconds < 0.2) return (null, "", 0);
 
                 var folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(ClipsDir);
                 var outFile = await folder.CreateFileAsync(outName, Windows.Storage.CreationCollisionOption.ReplaceExisting);
@@ -1633,11 +1669,11 @@ namespace SpartaClips
                 if (res != Windows.Media.Transcoding.TranscodeFailureReason.None)
                     res = await comp.RenderToFileAsync(outFile, Windows.Media.Editing.MediaTrimmingPreference.Precise);   // fallback to the default profile
                 if (res != Windows.Media.Transcoding.TranscodeFailureReason.None || !File.Exists(outPath) || new FileInfo(outPath).Length == 0)
-                { try { await outFile.DeleteAsync(); } catch { } DiagLog.Line("CLIP", "replay render failed: " + res); return null; }
+                { try { await outFile.DeleteAsync(); } catch { } DiagLog.Line("CLIP", "replay render failed: " + res); return (null, "", 0); }
                 DiagLog.Line("CLIP", "replay -> " + outName);
-                return outName;
+                return (outName, outPath, 0);
             }
-            catch (Exception ex) { DiagLog.Line("CLIP", "compose err: " + ex.Message); if (created != null) { try { await created.DeleteAsync(); } catch { } } return null; }
+            catch (Exception ex) { DiagLog.Line("CLIP", "compose err: " + ex.Message); if (created != null) { try { await created.DeleteAsync(); } catch { } } return (null, "", 0); }
         }
         private static void TryDelete(string? p) { try { if (!string.IsNullOrEmpty(p) && File.Exists(p)) File.Delete(p); } catch { } }
         // Replay sidecar → exactly `vid` seconds lined up with the video: the ring ends at the save instant, which lands at

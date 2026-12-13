@@ -141,20 +141,24 @@ namespace SpartaClips
 
         /// <summary>Transcode src's video to AV1 → dst (audio copied, faststart). forceSw = the "AV1 — software"
         /// choice (libSVT-AV1). Falls back hw→libsvtav1 if a hardware encoder fails at runtime. True on success.</summary>
-        public static async Task<bool> EncodeAsync(string src, string dst, int kbps, bool forceSw, bool fast = false)
+        /// trimStart = seconds to drop from the head (frame-accurate: the video is re-encoded anyway).
+        public static async Task<bool> EncodeAsync(string src, string dst, int kbps, bool forceSw, bool fast = false, double trimStart = 0)
         {
             // temp → validate → move (the pipeline contract): before, the multi-minute encode wrote dst directly, so
             // killing the app mid-encode left a headerless orphan .mp4 at the final ClipsDir/EditedDir path forever.
             string tmp = TempEncPath();
-            try { return await EncodeRawAsync(src, tmp, kbps, forceSw, fast) && Promote(tmp, dst); }
+            try { return await EncodeRawAsync(src, tmp, kbps, forceSw, fast, trimStart) && Promote(tmp, dst); }
             finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
         }
-        private static async Task<bool> EncodeRawAsync(string src, string dst, int kbps, bool forceSw, bool fast)
+        private static async Task<bool> EncodeRawAsync(string src, string dst, int kbps, bool forceSw, bool fast, double trimStart = 0)
         {
             string? ff = FfmpegPath; if (ff == null || !File.Exists(src)) return false;
             string enc = PickEncoder(forceSw); if (enc.Length == 0) return false;
-            string common = "-map 0:v:0 -map 0:a:0? -pix_fmt yuv420p -c:a copy -movflags +faststart";
-            string Cmd(string e, bool f) => $"-nostdin -y -hide_banner -loglevel error -i \"{src}\" {EncArgs(e, kbps, f)} {common} \"{dst}\"";
+            // -g 120: a keyframe at least every 2 s at 60 fps, so the editor can scrub the result (encoder defaults ran to
+            // 4-16 s between keyframes; the editor can only land ON one).
+            string common = "-map 0:v:0 -map 0:a:0? -g 120 -pix_fmt yuv420p -c:a copy -movflags +faststart";
+            string ss = trimStart > 0.02 ? "-ss " + trimStart.ToString("0.###", CultureInfo.InvariantCulture) + " " : "";
+            string Cmd(string e, bool f) => $"-nostdin -y -hide_banner -loglevel error {ss}-i \"{src}\" {EncArgs(e, kbps, f)} {common} \"{dst}\"";
             if (await RunAsync(ff, Cmd(enc, fast))) return true;
             if (ClipFfmpeg.CancelRequested) return false;
             if (enc != "libsvtav1" && _list.Contains("libsvtav1")) { _hardware = false; DiagLog.Line("CLIP", "av1 hw failed → libsvtav1"); if (await RunAsync(ff, Cmd("libsvtav1", fast))) return true; enc = "libsvtav1"; }

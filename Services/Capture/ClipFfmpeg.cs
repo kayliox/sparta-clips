@@ -50,7 +50,9 @@ namespace SpartaClips
                 // representative frame nearby (avoids black/transition frames). Higher res + lanczos = crisper cards.
                 string ss = dur > 4 ? (dur * 0.4).ToString("0.###", CultureInfo.InvariantCulture) : (dur > 1.5 ? "1" : "0");
                 string tmp = Path.Combine(ThumbDir, "_t_" + DateTime.Now.Ticks + ".jpg");
-                string args(string hw) => $"-nostdin -y -hide_banner -loglevel error {hw} -ss {ss} -i \"{srcPath}\" -frames:v 1 -vf \"thumbnail=40,scale=-2:480:flags=lanczos\" -q:v 3 \"{tmp}\"";
+                // out_range=pc + yuvj420p: JPEG is full-range; captures are tagged limited-range and current ffmpeg refuses
+                // to write those as MJPEG ("Non full-range YUV is non-standard", exit -22) — every thumbnail build failed.
+                string args(string hw) => $"-nostdin -y -hide_banner -loglevel error {hw} -ss {ss} -i \"{srcPath}\" -frames:v 1 -vf \"thumbnail=40,scale=-2:480:flags=lanczos:out_range=pc,format=yuvj420p\" -q:v 3 \"{tmp}\"";
                 bool ok = await RunAsync(ff, args("-hwaccel auto"), tmp);
                 if (!ok) { TryDel(tmp); ok = await RunAsync(ff, args(""), tmp); }
                 if (ok) { try { if (File.Exists(thumb)) File.Delete(thumb); File.Move(tmp, thumb); return name; } catch { } }
@@ -72,9 +74,13 @@ namespace SpartaClips
         // takes ~0.4 s, so segments have a gap; butting them together dropped it from the video while the continuous game
         // audio kept it → everything before a join (every save AND every 2-min rotation) played ~0.4 s out of sync
         // (measured −418 ms). The gap is kept: the last frame holds for it, the sound stays in sync.
-        public static async Task<bool> ConcatLastSecondsAsync(string prev, string cur, int n, string destPath, double prevSpan = 0)
+        // Returns leadIn = seconds of EXTRA footage in front of the wanted n seconds: a copy cut can only start on a keyframe,
+        // and hardware encoders may write very few (AMD driver 32.0.32029, Nov 2026: ONE per 2-minute segment — a 60 s
+        // replay came out 96 s long). The caller trims that lead-in when it re-encodes (AV1 / keyframe repair).
+        public static async Task<(bool ok, double leadIn)> ConcatLastSecondsAsync(string prev, string cur, int n, string destPath, double prevSpan = 0)
         {
-            string? ff = Ff; if (ff == null || !File.Exists(cur)) return false;
+            string? ff = Ff; if (ff == null || !File.Exists(cur)) return (false, 0);
+            double leadIn = 0;
             double curDur = ClipLibrary.Mp4DurationSeconds(cur);
             string tmp = Path.Combine(TempDir, "rep_" + DateTime.Now.Ticks + ".mp4");
             string list = "", joined = "";
@@ -93,7 +99,7 @@ namespace SpartaClips
                     {
                         DiagLog.Line("CLIP", $"replay: segment size changed ({a.width}x{a.height} -> {b.width}x{b.height}) — fitting the earlier footage and joining");
                         bool joinedOk = await JoinResizedAsync(ff, prev, cur, n - curDur, curDur, b.width, b.height, tmp, prevSpan);
-                        if (joinedOk) return Finalize(tmp, destPath);
+                        if (joinedOk) return (Finalize(tmp, destPath), 0);
                         DiagLog.Line("CLIP", "replay: fit-and-join failed — using the current segment only");
                         prev = "";
                     }
@@ -101,7 +107,7 @@ namespace SpartaClips
                 if (curDur >= n || string.IsNullOrEmpty(prev) || !File.Exists(prev))
                 {
                     double start = Math.Max(0, curDur - n);
-                    ok = await CutCopyAtKeyframeAsync(ff, cur, start, tmp);
+                    (ok, leadIn) = await CutCopyAtKeyframeAsync(ff, cur, start, tmp);
                 }
                 else
                 {
@@ -124,12 +130,12 @@ namespace SpartaClips
                     {
                         double total = ClipLibrary.Mp4DurationSeconds(joined);
                         double start = Math.Max(0, total - n);
-                        ok = await CutCopyAtKeyframeAsync(ff, joined, start, tmp);
+                        (ok, leadIn) = await CutCopyAtKeyframeAsync(ff, joined, start, tmp);
                     }
                 }
-                return ok && Finalize(tmp, destPath);
+                return (ok && Finalize(tmp, destPath), leadIn);
             }
-            catch (Exception ex) { DiagLog.Line("CLIP", "ff concat err: " + ex.Message); TryDel(tmp); return false; }
+            catch (Exception ex) { DiagLog.Line("CLIP", "ff concat err: " + ex.Message); TryDel(tmp); return (false, 0); }
             finally { TryDel(list); TryDel(joined); }
         }
 
@@ -137,12 +143,71 @@ namespace SpartaClips
         // video at a keyframe (~2.6 s apart in screen capture) while audio starts at the exact time — ffmpeg papers over the
         // difference with an edit list that our later steps (game-audio swap, AV1 transcode) don't honour, so sound ended up
         // a random 0–2.6 s off per save (measured: −464 ms). Cutting on the keyframe makes both streams start together.
-        private static async Task<bool> CutCopyAtKeyframeAsync(string ff, string src, double start, string dst)
+        private static async Task<(bool ok, double leadIn)> CutCopyAtKeyframeAsync(string ff, string src, double start, string dst)
         {
             double k = 0;
             foreach (var t in await KeyframesAsync(src)) { if (t <= start + 0.0005) k = t; else break; }
             string ss = (k + 0.0005).ToString("0.000000", CultureInfo.InvariantCulture);   // a hair past the keyframe → the seek lands ON it
-            return await RunAsync(ff, $"-nostdin -y -hide_banner -loglevel error -ss {ss} -i \"{src}\" -c copy -avoid_negative_ts make_zero -movflags +faststart \"{dst}\"", dst);
+            bool ok = await RunAsync(ff, $"-nostdin -y -hide_banner -loglevel error -ss {ss} -i \"{src}\" -c copy -avoid_negative_ts make_zero -movflags +faststart \"{dst}\"", dst);
+            return (ok, Math.Max(0, start - k));
+        }
+
+        /// <summary>True when a clip cannot be scrubbed directly: a player can only enter a video at a keyframe, so a gap
+        /// of many seconds (or a single keyframe for the whole clip) makes every seek land far from where it was asked.</summary>
+        public static bool SparseKeyframes(double[] kf, double dur)
+        {
+            if (dur < 6) return false;
+            if (kf == null || kf.Length == 0) return false;   // unknown (probe not ready) — never guess
+            double gap = kf[0], last = kf[0];
+            foreach (var t in kf) { gap = Math.Max(gap, t - last); last = t; }
+            gap = Math.Max(gap, dur - last);
+            return gap > 10.0;   // 2-4 s between keyframes is normal and scrubs fine; the broken recordings have 25-110 s
+        }
+        public static async Task<bool> SparseKeyframesAsync(string path)
+        {
+            try { return SparseKeyframes(await KeyframesAsync(path), ClipLibrary.Mp4DurationSeconds(path)); } catch { return false; }
+        }
+
+        // H.264 re-encode that drops `trimStart` seconds from the head and writes a keyframe every 2 s (GPU encoder when
+        // one works and GPU-safe mode is off, else x264), at about the source bitrate; audio copied. Used when a saved
+        // H.264 clip has too few keyframes to be cut or scrubbed.
+        public static async Task<bool> ReencodeH264Async(string src, string dst, double trimStart)
+        {
+            string? ff = Ff; if (ff == null || !File.Exists(src)) return false;
+            double dur = ClipLibrary.Mp4DurationSeconds(src);
+            long kb = 20000;
+            try { kb = Math.Clamp((long)(new FileInfo(src).Length * 8 / Math.Max(1, dur) / 1000), 4000, 150000); } catch { }
+            string enc = HwH264();
+            string rate = $"-b:v {kb}k -maxrate {kb * 3 / 2}k -bufsize {kb * 2}k";
+            string venc = enc switch
+            {
+                "h264_amf"   => $"-c:v h264_amf -quality quality -rc vbr_peak {rate}",
+                "h264_nvenc" => $"-c:v h264_nvenc -preset p5 -rc vbr {rate}",
+                "h264_qsv"   => $"-c:v h264_qsv -preset medium {rate}",
+                _            => "-c:v libx264 -preset veryfast -crf 18",
+            };
+            double r = await FrameRateAsync(src); int gop = (int)Math.Round(Math.Clamp(r, 24, 240) * 2);
+            string tmp = Path.Combine(TempDir, "rek_" + DateTime.Now.Ticks + ".mp4");
+            string args = $"-nostdin -y -hide_banner -loglevel error -ss {F(Math.Max(0, trimStart))} -i \"{src}\" -map 0:v:0 -map 0:a:0? {venc} -g {gop} -pix_fmt yuv420p -c:a copy -movflags +faststart \"{tmp}\"";
+            bool ok = await RunAsync(ff, args, tmp);
+            if (!ok && enc.Length > 0) { TryDel(tmp); ok = await RunAsync(ff, args.Replace(venc, "-c:v libx264 -preset veryfast -crf 18"), tmp); }
+            bool done = ok && Finalize(tmp, dst);
+            if (!done) TryDel(tmp);
+            return done;
+        }
+
+        /// <summary>Move a finished file into place, waiting out a short lock (antivirus / Explorer / a preview reading the
+        /// destination). before: one "being used by another process" silently cancelled the AV1 conversion of a replay.</summary>
+        public static bool MoveWithRetry(string from, string to, int seconds = 12)
+        {
+            var until = DateTime.UtcNow.AddSeconds(seconds); Exception? last = null;
+            do
+            {
+                try { if (File.Exists(to)) File.Delete(to); File.Move(from, to); return true; }
+                catch (Exception ex) { last = ex; System.Threading.Thread.Sleep(400); }
+            } while (DateTime.UtcNow < until);
+            DiagLog.Line("CLIP", "move failed after " + seconds + " s: " + Path.GetFileName(to) + " — " + last?.Message);
+            return false;
         }
 
         // Earlier segment (different size) → scaled + letterboxed into the current frame, its last `need` seconds joined in

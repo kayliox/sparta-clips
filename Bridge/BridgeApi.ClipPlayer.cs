@@ -20,6 +20,32 @@ namespace SpartaClips
                 catch { }
             });
         }
+        // A clip the <video> element cannot scrub (too few keyframes — e.g. a raw hardware recording with ONE keyframe:
+        // every seek fell back to 0:00 and the playhead stuck at the start) is played from its 720p scrub proxy instead
+        // (a keyframe every 20 frames). Cached → instant; otherwise built now. Posts the proxy URL + ITS keyframes, or
+        // "" when it could not be built. The original file stays the source for every trim / export.
+        public void EnsureScrubProxy(string name)
+        {
+            System.Threading.Tasks.Task.Run(async () =>
+            {
+                string url = ""; double[] kf = System.Array.Empty<double>();
+                try
+                {
+                    var orig = ClipLibrary.PathOf(name);
+                    if (orig != null)
+                    {
+                        string? proxy = await ClipFfmpeg.EnsureProxyAsync(orig);
+                        if (proxy != null)
+                        {
+                            url = "https://clipproxy.local/" + System.Uri.EscapeDataString(System.IO.Path.GetFileName(proxy));
+                            kf = await ClipFfmpeg.KeyframesAsync(proxy);
+                        }
+                    }
+                }
+                catch { }
+                try { PostToWeb("window.onClipScrubProxy && window.onClipScrubProxy(" + JsonConvert.SerializeObject(name) + "," + JsonConvert.SerializeObject(url) + "," + JsonConvert.SerializeObject(kf) + ")"); } catch { }
+            });
+        }
         private void PostKeyframes(string name, string path)
         {
             System.Threading.Tasks.Task.Run(async () =>
