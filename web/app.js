@@ -1096,14 +1096,19 @@
   // querySelectorAll per wheel tick was main-thread work the compositor had to block scrolling on.
   let _setPanels = null;
   function setPanels() { return _setPanels || (_setPanels = $$(".settings-pane .panel.section")); }
-  function applyPage(i) {
+  // atEnd: paging UP with the wheel lands at the previous page's bottom (one continuous scroll); otherwise the top.
+  // The scroll position is only reset when the page really changes (before: wheeling past the last page's bottom
+  // "changed" to the same page and jumped it back to the top).
+  function applyPage(i, atEnd) {
     const panels = setPanels(); if (!panels.length) return;
+    const prev = _setPage;
     _setPage = Math.max(0, Math.min(panels.length - 1, i));
-    panels.forEach((p, k) => { const on = k === _setPage; p.classList.toggle("active", on); if (on) p.scrollTop = 0; });
+    const changed = _setPage !== prev || !panels[_setPage].classList.contains("active");
+    panels.forEach((p, k) => { const on = k === _setPage; p.classList.toggle("active", on); if (on && changed) p.scrollTop = atEnd ? p.scrollHeight : 0; });
     const nav = $("#setSubnav"); if (nav) nav.querySelectorAll(".set-navchip").forEach((c, k) => c.classList.toggle("active", k === _setPage));
     navChanged();
   }
-  function setSettingsPage(i) { applyPage(i); }   // chip click / initial — jump straight to that page
+  function setSettingsPage(i) { applyPage(i); const p = setPanels()[_setPage]; if (p) p.scrollTop = 0; }   // chip click / initial — jump straight to that page, at its top
   function onSettingsWheel(e) {
     if (_view !== "settings") return;
     const p = setPanels()[_setPage]; if (!p) return;
@@ -1123,7 +1128,8 @@
     _wheelAccum += d;
     if (Math.abs(_wheelAccum) >= 40) {   // one page per wheel notch (no far leaps on a big/fast spin)
       const dir = _wheelAccum > 0 ? 1 : -1; _wheelAccum = 0;
-      applyPage(_setPage + dir);
+      if (_setPage + dir < 0 || _setPage + dir > setPanels().length - 1) return;   // past the first / last page: nothing to do
+      applyPage(_setPage + dir, dir < 0);
     }
   }
   function buildSettingsNav() {
