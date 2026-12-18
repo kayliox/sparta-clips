@@ -1,0 +1,1418 @@
+// Sparta Clips editor — the view: top bar, media bin, preview stage (with move / resize / crop handles, guides and the
+// phone version), inspector, timeline host, export / queue / share, keyboard shortcuts and the control-API link.
+// Depends on editor-core.js (model), editor-preview.js (compositor + sound), editor-timeline.js (timeline).
+(function () {
+  "use strict";
+  const E = window.SCEd, pv = E.pv, tl = E.tl;
+  const SC = window.SC;
+  const $ = (s, r) => (r || document).querySelector(s), $$ = (s, r) => [...(r || document).querySelectorAll(s)];
+  const esc = E.esc = SC ? SC.esc : (s) => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const ICO = E.ICO;
+  const TRANSITIONS = ["fade", "dissolve", "fadeblack", "fadewhite", "wipeleft", "wiperight", "wipeup", "wipedown", "slideleft", "slideright", "slideup", "slidedown", "circleopen", "circleclose", "zoomin"];
+  const TRANS_LABEL = { fade: "Cross fade", dissolve: "Dissolve", fadeblack: "Dip to black", fadewhite: "Dip to white", wipeleft: "Wipe left", wiperight: "Wipe right", wipeup: "Wipe up", wipedown: "Wipe down", slideleft: "Slide left", slideright: "Slide right", slideup: "Slide up", slidedown: "Slide down", circleopen: "Circle open", circleclose: "Circle close", zoomin: "Zoom in" };
+  const PRESETS = ["21:9", "16:9", "4:3", "9:16", "1:1"];
+  const LAYOUTS = [["full", "Full"], ["center", "Center"], ["left", "Left half"], ["right", "Right half"], ["top", "Top half"], ["bottom", "Bottom half"], ["pip-tl", "PiP top left"], ["pip-tr", "PiP top right"], ["pip-bl", "PiP bottom left"], ["pip-br", "PiP bottom right"]];
+  const EASES = [["inout", "Smooth"], ["linear", "Linear"], ["in", "Ease in"], ["out", "Ease out"], ["hold", "Hold"]];
+  const FONTS = ["Segoe UI", "Arial", "Impact", "Bahnschrift", "Consolas", "Georgia", "Trebuchet MS", "Verdana", "Comic Sans MS", "Segoe UI Black"];
+  let mounted = false, visible = false;
+  const ui = { binTab: "clips", search: "", tlH: 300, crop: false, kfEase: "inout", proxy: true, vol: 1, cropAspect: "free" };
+  try { Object.assign(ui, JSON.parse(localStorage.getItem("scEditorUi") || "{}")); } catch {}
+  const saveUi = () => { try { localStorage.setItem("scEditorUi", JSON.stringify({ binTab: ui.binTab, tlH: ui.tlH, kfEase: ui.kfEase, proxy: ui.proxy, vol: ui.vol })); } catch {} };
+
+  // ── small UI helpers ──
+  E.toast = (title, msg) => SC ? SC.showToast(title, msg) : console.log(title, msg);
+  E.menu = (x, y, items) => {
+    closeMenu();
+    const m = document.createElement("div"); m.className = "ed-menu"; m.setAttribute("role", "menu");
+    m.innerHTML = items.map((it, i) => it === "-" ? `<div class="ed-menu-sep"></div>` : `<button role="menuitem" data-i="${i}">${esc(it[0])}</button>`).join("");
+    document.body.appendChild(m);
+    const r = m.getBoundingClientRect();
+    m.style.left = Math.min(x, innerWidth - r.width - 6) + "px"; m.style.top = Math.min(y, innerHeight - r.height - 6) + "px";
+    m.addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; closeMenu(); const fn = items[+b.dataset.i][1]; fn && fn(); });
+    setTimeout(() => document.addEventListener("pointerdown", outside, true), 0);
+    function outside(e) { if (!m.contains(e.target)) closeMenu(); }
+    E._menu = { m, outside };
+  };
+  function closeMenu() { if (E._menu) { E._menu.m.remove(); document.removeEventListener("pointerdown", E._menu.outside, true); E._menu = null; } }
+  E.inlineEdit = (el, value, done) => {
+    const inp = document.createElement("input"); inp.className = "ed-inline"; inp.value = value || "";
+    const r = el.getBoundingClientRect();
+    Object.assign(inp.style, { left: r.left + "px", top: (r.top - 2) + "px", width: Math.max(140, r.width + 20) + "px" });
+    document.body.appendChild(inp); inp.focus(); inp.select();
+    let fin = false;
+    const finish = (ok) => { if (fin) return; fin = true; const v = inp.value.trim(); inp.remove(); if (ok && v !== value) done(v); };
+    inp.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); });
+    inp.addEventListener("blur", () => finish(true));
+  };
+  E.editMarker = (m) => {
+    const ov = modal("Marker", `<div class="ed-form"><label>Label<input class="ed-in" data-f="label" value="${esc(m.label || "")}" maxlength="60"></label>`
+      + `<label>Colour<input type="color" class="ed-color" data-f="color" value="${esc(m.color || "#ffb030")}"></label>`
+      + `<label>Time<input class="ed-in" data-f="t" value="${E.fmtFine(m.t)}"></label></div>`,
+      [["Delete", "danger", () => E.apply({ op: "delete_marker", id: m.id })], ["Cancel", "", null], ["Save", "primary", (ov) => {
+        const label = $('[data-f="label"]', ov).value.trim(), color = $('[data-f="color"]', ov).value, t = parseTime($('[data-f="t"]', ov).value);
+        E.apply({ op: "update_marker", id: m.id, set: { label, color, t: t == null ? m.t : t } }, "Edit marker");
+      }]]);
+    setTimeout(() => { const i = $('[data-f="label"]', ov); i && i.focus(); }, 0);
+  };
+  function parseTime(s) {
+    s = String(s || "").trim(); if (!s) return null;
+    const p = s.split(":").map(Number); if (p.some(isNaN)) return null;
+    return p.reduce((a, v) => a * 60 + v, 0);
+  }
+  /** A small modal with buttons [[label, cls, fn(ov)]] (fn null = just close). Returns the overlay. */
+  function modal(title, bodyHtml, buttons, cls) {
+    const ov = document.createElement("div"); ov.className = "confirm-ov ed-modal-ov";
+    ov.innerHTML = `<div class="confirm-box ed-modal ${cls || ""}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="confirm-title">${esc(title)}</div><div class="ed-modal-body">${bodyHtml}</div>`
+      + `<div class="confirm-actions">${buttons.map((b, i) => `<button class="gal-btn ${b[1]}" data-i="${i}">${esc(b[0])}</button>`).join("")}</div></div>`;
+    document.body.appendChild(ov);
+    const close = () => { ov.remove(); document.removeEventListener("keydown", onKey, true); };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+      else if (e.key === "Enter" && !e.target.matches("textarea")) { const p = buttons.findIndex(b => b[1] === "primary"); if (p >= 0) { e.preventDefault(); e.stopPropagation(); const fn = buttons[p][2]; close(); fn && fn(ov); } }
+      else e.stopPropagation();
+    };
+    document.addEventListener("keydown", onKey, true);
+    ov.addEventListener("pointerdown", (e) => { if (e.target === ov) close(); });
+    $$(".confirm-actions button", ov).forEach(b => b.addEventListener("click", () => { const fn = buttons[+b.dataset.i][2]; if (fn && fn(ov) === false) return; close(); }));
+    ov._close = close;
+    return ov;
+  }
+  E.modal = modal;
+
+  // ── media add (probes in C# before the op lands) ──
+  let _reqSeq = 0; const _reqs = new Map();
+  window.onEditorApplied = (id, res) => { const r = _reqs.get(id); if (r) { _reqs.delete(id); r(res); } };
+  E.applyMedia = (ops, label) => {
+    if (!E.native) return Promise.resolve(E.localApply(ops, label));
+    const id = "m" + (++_reqSeq);
+    return new Promise((res) => {
+      _reqs.set(id, (r) => { if (r && !r.ok && r.error) E.toast("Can't add that", r.error); res(r || { ok: false }); });
+      E.bridge().EditorApplyMedia(JSON.stringify(ops), label || "", id);
+    });
+  };
+  function trackEnd(trackId) { let e = 0; for (const it of E.items()) if (it.track === trackId) e = Math.max(e, E.end(it)); return e; }
+  function firstTrack(kind) { return E.tracks().find(t => (t.kind || "video") === kind && !t.locked); }
+  /** A video track free over [t, t+d], top-most first; else a new one (returned as {id, add}). */
+  function freeVideoTrack(t, d, skip) {
+    const vids = E.tracks().filter(x => (x.kind || "video") === "video" && !x.locked).reverse();
+    for (const tr of vids) {
+      if (skip && skip(tr)) continue;
+      if (!E.items().some(i => i.track === tr.id && i.start < t + d - 1e-6 && E.end(i) > t + 1e-6)) return { id: tr.id };
+    }
+    let n = 1; while (E.track("v" + n)) n++;
+    return { id: "v" + n, add: { op: "add_track", track: { id: "v" + n, kind: "video" } } };
+  }
+  /** m: {kind: clip|video|image|audio, name?, path?, dur?}; t/track from a drop (optional). */
+  E.addMedia = async (m, t, track) => {
+    if (!E.P) return;
+    const ops = [];
+    let item;
+    if (m.kind === "clip" || m.kind === "video") {
+      const tr = track || (firstTrack("video") || {}).id || "v1";
+      item = { type: "video", track: tr, start: t != null ? t : trackEnd(tr) };
+      if (m.kind === "clip") item.clip = m.name; else item.src = m.path;
+    } else if (m.kind === "image") {
+      const at = t != null ? t : E.pv.now();
+      const tr = track ? { id: track } : freeVideoTrack(at, 5, (x) => x.id === ((firstTrack("video") || {}).id) && E.items().some(i => i.track === x.id));
+      if (tr.add) ops.push(tr.add);
+      item = { type: "image", src: m.path, track: tr.id, start: at, dur: 5 };
+    } else if (m.kind === "audio") {
+      let tr = track || (firstTrack("audio") || {}).id;
+      if (!tr) { let n = 1; while (E.track("a" + n)) n++; tr = "a" + n; ops.push({ op: "add_track", track: { id: tr, kind: "audio", name: "Music" } }); }
+      item = { type: "audio", src: m.path, track: tr, start: t != null ? t : 0, duck: { on: true, by: ["mic", "chat"], db: -12, attack: 80, release: 400 } };
+    }
+    if (!item) return;
+    ops.push({ op: "add_item", item });
+    const r = await E.applyMedia(ops, m.kind === "audio" ? "Add music" : m.kind === "image" ? "Add photo" : "Add clip");
+    await afterAdd(r);
+    return r;
+  };
+  /** The broadcast of an apply can land after its result: resolve with the created ITEM ids once they are in E.P. */
+  E.whenCreated = (r) => new Promise((res) => {
+    if (!r || !r.ok || !r.created || !r.created.length) return res([]);
+    const ready = () => r.created.some(id => E.item(id)) || (E.rev >= (r.rev || 0));
+    const done = () => res(r.created.filter(id => E.item(id)));
+    if (ready()) return done();
+    const t0 = performance.now();
+    const poll = () => { if (ready() || performance.now() - t0 > 3000) done(); else setTimeout(poll, 16); };
+    poll();
+  });
+  async function afterAdd(r) {
+    const ids = await E.whenCreated(r);
+    if (ids.length) { E.sel = new Set(ids); E.emitSel(); tl.flashIds(ids); }
+    prepareMedia();
+    return ids;
+  }
+  /** Proxies for smooth playback + decode the sound buffers the mixer needs. */
+  function prepareMedia() {
+    if (ui.proxy) for (const it of E.items()) if (it.clip && E.kind(it) === "video") pv.requestProxy(it.clip);
+    for (const it of E.items()) { if (it.src && !it.clip) E.mediaUrl(it.src); }
+    pv.preloadSounds();
+  }
+  E.addText = async (t) => {
+    const at = t != null ? t : E.pv.now();
+    const tr = freeVideoTrack(at, 4);
+    const ops = []; if (tr.add) ops.push(tr.add);
+    ops.push({ op: "add_item", item: { type: "text", track: tr.id, start: E.snapFrame(at), dur: 4 } });
+    const r = await E.apply(ops, "Add text");
+    await afterAdd(r);
+    if (r && r.ok) setTimeout(() => { const ta = $(".ed-insp textarea[data-b='text.value']"); if (ta) { ta.focus(); ta.select(); } }, 60);
+  };
+  E.addKeyframeAt = (it, t) => {
+    if (!it || !E.isVisual(it)) return;
+    const lt = Math.max(0, Math.min(it.dur, (t != null ? t : E.pv.now()) - it.start));
+    const g = E.geom(it, lt, "main");
+    E.apply([{ op: "set_keyframe", id: it.id, prop: "box", t: lt, value: g.box, ease: ui.kfEase }], "Keyframe");
+  };
+  E.generateCaptions = async (it) => {
+    // auto-captions run in the caption engine (whisper); until that service is in, start a cue to type into
+    const b = E.bridge();
+    if (b && typeof b.EditorGenerateCaptions !== "undefined") {
+      try { await b.EditorGenerateCaptions(it ? it.id : ""); E.toast("Captions", "Listening to the clip… captions appear when they are ready."); return; } catch {}
+    }
+    const at = it ? Math.max(it.start, E.pv.now()) : E.pv.now();
+    const r = await E.apply({ op: "add_caption", start: E.snapFrame(at), dur: 2.5, text: "" }, "Add caption");
+    if (r && r.ok && r.created) { E.sel = new Set(await E.whenCreated(r)); E.emitSel(); setTimeout(() => { const ta = $(".ed-insp textarea[data-b='cap.text']"); ta && ta.focus(); }, 60); }
+    E.toast("Captions", "Automatic captions are not built in yet — a caption was added at the playhead to type into.");
+  };
+  window.onEditorCaptions = (trackId, cues, style) => {   // from the caption engine: one undo step
+    if (!Array.isArray(cues)) return;
+    E.apply({ op: "set_captions", track: trackId || undefined, items: cues, style: style || undefined }, "Captions");
+  };
+
+  // ── selection fan-out ──
+  E.emitSel = (light) => { tl.invalidate(); renderOverlay(); if (!light) renderInspector(); else clearTimeout(E._selT), E._selT = setTimeout(renderInspector, 60); };
+  const selItems = () => [...E.sel].map(E.item).filter(Boolean);
+  const selOne = () => { const s = selItems(); return s.length === 1 ? s[0] : null; };
+
+  // ── layout ──
+  function mount() {
+    const host = $("#editorHost"); if (!host) return;
+    mounted = true;
+    host.innerHTML = `<div class="ed-root">
+      <div class="ed-top">
+        <div class="ed-proj"><input class="ed-name" id="edName" spellcheck="false" title="Project name — saved automatically" aria-label="Project name"><span class="ed-saved" id="edSaved" title="Every change is saved automatically">Saved</span></div>
+        <div class="seg ed-presets" id="edPresets" title="Canvas shape — keeps the layout relative">${PRESETS.map(p => `<button class="seg-btn" data-p="${p}">${p}</button>`).join("")}</div>
+        <div class="ed-hist"><button class="ed-ico-btn" id="edUndo" title="Undo (Ctrl+Z)">${svg('<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/>')}</button><button class="ed-ico-btn" id="edRedo" title="Redo (Ctrl+Y)">${svg('<path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/>')}</button></div>
+        <div class="ed-top-spacer"></div>
+        ${SC ? SC.jobPillHTML() : ""}
+        <button class="gal-btn" id="edQueueBtn" title="Render queue: exports waiting, running and done">${svg('<path d="M4 6h16M4 12h16M4 18h10"/>')}<span>Queue</span><span class="ed-badge" id="edQueueN" hidden></span></button>
+        <button class="gal-btn" id="edShareBtn" title="Render the project and share it to Discord">${svg('<path d="M4 12v7a1 1 0 001 1h14a1 1 0 001-1v-7"/><path d="M16 6l-4-4-4 4M12 2v13"/>')}<span>Share</span></button>
+        <button class="gal-btn primary" id="edExportBtn" title="Export the project to a video file (Ctrl+E)">${svg('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/>')}<span>Export</span></button>
+      </div>
+      <div class="ed-body">
+        <aside class="ed-bin">
+          <div class="ed-tabs" role="tablist"><button data-tab="clips">Clips</button><button data-tab="media">Media</button><button data-tab="projects">Projects</button></div>
+          <div class="ed-bin-body" id="edBin"></div>
+        </aside>
+        <section class="ed-center">
+          <div class="ed-stage" id="edStage"><div class="ed-canvas-wrap" id="edCanvasWrap"><canvas id="edCanvas"></canvas><div class="ed-ov" id="edOv"></div></div>
+            <div class="ed-empty" id="edEmpty" hidden><div class="ed-empty-t">Start with a clip</div><div class="ed-empty-s">Click a clip on the left (or drag it to the timeline). Add photos, music and text from the Media tab.</div></div></div>
+          <div class="ed-transport">
+            <div class="ed-time"><span id="edTime">0:00.00</span><span class="ed-time-d" id="edDur">/ 0:00.00</span></div>
+            <div class="ed-play">
+              <button class="ed-ico-btn" data-tp="start" title="Go to start (Home)">${svg('<path d="M6 5v14M18 6l-8 6 8 6z"/>')}</button>
+              <button class="ed-ico-btn" data-tp="prev" title="One frame back (←) · Shift = 1 s">${svg('<path d="M15 6l-6 6 6 6"/>')}</button>
+              <button class="ed-play-btn" data-tp="play" title="Play / pause (Space) · J K L">${svg('<path d="M7 5l12 7-12 7z" fill="currentColor"/>')}</button>
+              <button class="ed-ico-btn" data-tp="next" title="One frame forward (→) · Shift = 1 s">${svg('<path d="M9 6l6 6-6 6"/>')}</button>
+              <button class="ed-ico-btn" data-tp="end" title="Go to end (End)">${svg('<path d="M18 5v14M6 6l8 6-8 6z"/>')}</button>
+            </div>
+            <div class="ed-tp-right">
+              <div class="seg ed-variant" id="edVariant" title="Preview and edit the normal video or the phone version (P)"><button class="seg-btn" data-v="main">Main</button><button class="seg-btn" data-v="phone">${svg('<rect x="7" y="2" width="10" height="20" rx="2"/>', 13)} Phone</button></div>
+              <div class="ed-meter" id="edMeter" title="Loudness (LUFS, short-term). The export is levelled to the target when Loudness is on."><div class="ed-meter-bar"><div class="ed-meter-fill" id="edMeterFill"></div><div class="ed-meter-tgt" id="edMeterTgt"></div></div><span id="edMeterTxt">— LUFS</span></div>
+              <input type="range" class="ed-vol" id="edVol" min="0" max="1" step="0.01" title="Preview volume (only here — not the export)">
+              <button class="ed-ico-btn" id="edPrevRender" title="Render preview: a smooth, exact render of 10 s around the playhead (or the selection)">${svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z" fill="currentColor"/>')}</button>
+              <button class="ed-ico-btn" id="edMore" title="Preview options">${svg('<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>')}</button>
+            </div>
+          </div>
+        </section>
+        <aside class="ed-insp" id="edInsp"></aside>
+      </div>
+      <div class="ed-split" id="edSplit" title="Drag to resize the timeline"></div>
+      <div class="ed-tl" id="edTl" style="height:${ui.tlH}px"></div>
+    </div>`;
+    tl.mount($("#edTl"));
+    pv.attach($("#edCanvas"));
+    pv.proxy = ui.proxy; pv.setVolume(ui.vol);
+    wireTop(); wireBin(); wireStage(); wireTransport(); wireSplit();
+    new ResizeObserver(fitStage).observe($("#edStage"));
+    E.on(onProject);
+    E.onTime = onTime;
+    E.onWave = () => tl.invalidate();
+    window.onEditorJobs = onJobs;
+    window.onEditorRemote = onRemote;
+    window.onEditorProbe = window.onEditorProbe || (() => {});
+    window.onEditorMediaPicked = onPicked;
+    window.onEditorPreviewRendered = onPreviewRendered;
+    meterLoop();
+  }
+  function svg(d, size) { const s = size || 15; return `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`; }
+
+  async function start() {
+    if (!mounted) mount();
+    if (!E.P) {
+      if (E.native) {
+        const st = await E.call("EditorAttach");
+        if (st && st.project) E.setProject(Object.assign({ reset: true }, st));
+        E.call("EditorJobList").then(l => l && onJobs(l));
+      } else E.setProject({ project: E.demoProject(), rev: 1, reset: true });
+      const u = (E.P && E.P.ui) || {};
+      if (u.playhead) E.t = +u.playhead || 0;
+      if (u.pps) { tl.pps = tl.target = +u.pps; tl.x0 = +u.x0 || 0; } else setTimeout(() => tl.fit(false), 30);
+      if (u.variant === "phone" && E.hasPhone()) setVariant("phone");
+    }
+  }
+
+  // ── project change ──
+  let _lastProjId = null;
+  function onProject(payload) {
+    const P = E.P; if (!P) return;
+    const nameEl = $("#edName"); if (nameEl && document.activeElement !== nameEl) nameEl.value = P.name || "";
+    $$("#edPresets .seg-btn").forEach(b => b.classList.toggle("on", b.dataset.p === P.canvas.preset));
+    $("#edUndo").disabled = !E.hist.canUndo; $("#edRedo").disabled = !E.hist.canRedo;
+    $("#edUndo").title = "Undo" + (E.hist.undoLabel ? ": " + E.hist.undoLabel : "") + " (Ctrl+Z)";
+    $("#edRedo").title = "Redo" + (E.hist.redoLabel ? ": " + E.hist.redoLabel : "") + " (Ctrl+Y)";
+    const saved = $("#edSaved"); if (saved && !payload.reset) { saved.textContent = "Saving…"; clearTimeout(saved._t); saved._t = setTimeout(() => saved.textContent = "Saved", 900); }
+    $$("#edVariant .seg-btn").forEach(b => b.classList.toggle("on", b.dataset.v === E.variant));
+    if (E.variant === "phone" && !E.hasPhone()) setVariant("main");
+    $("#edEmpty").hidden = E.items().length > 0;
+    if (P.id !== _lastProjId) { _lastProjId = P.id; pv.release(); E.t = Math.min(E.t, E.duration()); if (ui.binTab === "projects") renderBin(); prepareMedia(); }
+    else if (payload.changed && payload.changed.length) prepareMedia();
+    fitStage(); renderInspector(); renderOverlay(); pv.invalidate(); pv.scheduleTextUpload();
+    if (pv.playing) pv.restartAudio();
+    // a change from the control API: show it
+    if (payload.source && payload.source !== "ui" && payload.changed && payload.changed.length) {
+      tl.flashIds(payload.changed);
+      const first = payload.changed.map(E.item).filter(Boolean).sort((a, b) => a.start - b.start)[0];
+      if (first && !pv.playing) pv.seek(first.start + Math.min(0.5, first.dur / 2));
+      showApiNote(payload.label || "Change");
+    }
+    updateDur();
+  }
+  function showApiNote(label) {
+    let n = $("#edApiNote");
+    if (!n) { n = document.createElement("div"); n.id = "edApiNote"; n.className = "ed-api-note"; $("#edStage").appendChild(n); }
+    n.textContent = "Claude: " + label; n.classList.add("on");
+    clearTimeout(n._t); n._t = setTimeout(() => n.classList.remove("on"), 2600);
+  }
+  function updateDur() { const d = $("#edDur"); if (d) d.textContent = "/ " + E.fmtFine(E.duration()); }
+  let _uiT = 0;
+  function persistUi() { clearTimeout(_uiT); _uiT = setTimeout(() => E.native && E.call("EditorSetUi", JSON.stringify({ playhead: Math.round(E.t * 1000) / 1000, pps: Math.round(tl.target * 1000) / 1000, x0: Math.round(tl.x0 * 1000) / 1000, variant: E.variant })), 600); }
+  let _lastT = -1;
+  function onTime(T) {
+    if (Math.abs(T - _lastT) < 1e-4) return;
+    _lastT = T;
+    const el = $("#edTime"); if (el) el.textContent = E.fmtFine(T);
+    if (!pv.playing) { renderOverlay(); persistUi(); refreshInspectorValues(); }
+  }
+
+  // ── top bar ──
+  function wireTop() {
+    const nm = $("#edName");
+    nm.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") nm.blur(); if (e.key === "Escape") { nm.value = E.P.name; nm.blur(); } });
+    nm.addEventListener("change", () => { const v = nm.value.trim(); if (v && v !== E.P.name) E.apply({ op: "set_project", set: { name: v } }, "Rename project"); });
+    $("#edPresets").addEventListener("click", (e) => { const b = e.target.closest("[data-p]"); if (b) E.apply({ op: "set_canvas", preset: b.dataset.p }, "Canvas " + b.dataset.p); });
+    $("#edUndo").addEventListener("click", () => E.undo());
+    $("#edRedo").addEventListener("click", () => E.redo());
+    $("#edExportBtn").addEventListener("click", openExport);
+    $("#edShareBtn").addEventListener("click", shareToDiscord);
+    $("#edQueueBtn").addEventListener("click", (e) => toggleQueue(e.currentTarget));
+    if (SC) SC.paintJobPills();
+  }
+
+  // ── bin ──
+  function wireBin() {
+    $$(".ed-tabs button").forEach(b => b.addEventListener("click", () => { ui.binTab = b.dataset.tab; saveUi(); renderBin(); }));
+    renderBin();
+  }
+  E.refreshBin = () => { if (mounted && visible) renderBin(); };
+  let _picked = [];
+  async function renderBin() {
+    $$(".ed-tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === ui.binTab));
+    const box = $("#edBin"); if (!box) return;
+    if (ui.binTab === "clips") {
+      const clips = (SC ? SC.clips() : []).filter(c => !/\.(mic|chat)\.wav$/i.test(c.name));
+      const q = ui.search.toLowerCase();
+      const list = clips.filter(c => !q || c.name.toLowerCase().includes(q) || SC.clipTitle(c.name).toLowerCase().includes(q));
+      box.innerHTML = `<div class="ed-bin-search"><input class="ed-in" id="edBinSearch" placeholder="Search clips" value="${esc(ui.search)}"></div>`
+        + (list.length ? `<div class="ed-clips">` + list.map(c => {
+          const th = SC.thumb(c.name); if (!th) SC.ensureThumb(c.name);
+          return `<div class="ed-clip" draggable="true" data-name="${esc(c.name)}" title="${esc(SC.clipTitle(c.name))} — click to add at the end, or drag onto the timeline">`
+            + `<div class="ed-clip-th"${th ? ` style="background-image:url('${esc(th)}')"` : ""}><span class="ed-clip-d">${SC.clipDur(c.duration || 0)}</span><span class="ed-clip-add">+</span></div>`
+            + `<div class="ed-clip-t">${esc(SC.clipTitle(c.name))}</div></div>`;
+        }).join("") + `</div>` : `<div class="ed-bin-empty">${clips.length ? "No clips match." : "No clips yet. Recordings and replays show up here."}</div>`);
+      const s = $("#edBinSearch", box);
+      s.addEventListener("input", () => { ui.search = s.value; clearTimeout(s._t); s._t = setTimeout(() => { const pos = s.selectionStart; renderBin().then(() => { const n = $("#edBinSearch"); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }); }, 120); });
+      s.addEventListener("keydown", (e) => e.stopPropagation());
+      $$(".ed-clip", box).forEach(el => {
+        const name = el.dataset.name, c = SC.clip(name);
+        el.addEventListener("click", () => E.addMedia({ kind: "clip", name }));
+        el.addEventListener("dragstart", (e) => { E.dragMedia = { kind: "clip", name, dur: (c && c.duration) || 10 }; e.dataTransfer.setData("text/plain", name); e.dataTransfer.effectAllowed = "copy"; });
+        el.addEventListener("dragend", () => { E.dragMedia = null; tl.dropGhost = null; tl.snapLine = null; tl.invalidate(); });
+      });
+    } else if (ui.binTab === "media") {
+      const used = new Map();
+      for (const it of E.items()) if (it.src && !it.clip) used.set(it.src, E.kind(it));
+      for (const p of _picked) if (!used.has(p.path)) used.set(p.path, p.kind);
+      box.innerHTML = `<div class="ed-media-btns">`
+        + `<button class="gal-btn" data-pick="image" title="Add photos (PNG, JPG, WebP)">${svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>')}<span>Photo</span></button>`
+        + `<button class="gal-btn" data-pick="audio" title="Add music (MP3, WAV, M4A, FLAC, OGG)">${ICO.note}<span>Music</span></button>`
+        + `<button class="gal-btn" data-pick="video" title="Add a video file from anywhere">${ICO.film}<span>Video</span></button>`
+        + `<button class="gal-btn" data-add-text title="Add a text title at the playhead (T)"><b style="font-size:14px">T</b><span>Text</span></button>`
+        + `<button class="gal-btn" data-add-cap title="Add captions (auto-captions when available)">${ICO.cc}<span>Captions</span></button></div>`
+        + (used.size ? `<div class="ed-media-list">` + [...used].map(([p, k]) => `<div class="ed-media" draggable="true" data-path="${esc(p)}" data-kind="${k}" title="${esc(p)} — click to add, or drag onto the timeline"><span class="ed-media-ico">${k === "audio" ? ICO.note : k === "image" ? svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>') : ICO.film}</span><span class="ed-media-n">${esc(E.fileName(p))}</span></div>`).join("") + `</div>`
+          : `<div class="ed-bin-empty">Photos, music and videos you add show up here.</div>`);
+      $$("[data-pick]", box).forEach(b => b.addEventListener("click", () => E.native ? E.bridge().EditorPickMedia(b.dataset.pick) : E.toast("Media", "Needs the app")));
+      $("[data-add-text]", box).addEventListener("click", () => E.addText());
+      $("[data-add-cap]", box).addEventListener("click", () => E.generateCaptions(selOne() && E.kind(selOne()) === "video" ? selOne() : null));
+      $$(".ed-media", box).forEach(el => {
+        const m = { kind: el.dataset.kind, path: el.dataset.path, dur: el.dataset.kind === "image" ? 5 : 10 };
+        el.addEventListener("click", () => E.addMedia(m));
+        el.addEventListener("dragstart", (e) => { E.dragMedia = m; e.dataTransfer.setData("text/plain", m.path); e.dataTransfer.effectAllowed = "copy"; });
+        el.addEventListener("dragend", () => { E.dragMedia = null; tl.dropGhost = null; tl.invalidate(); });
+      });
+    } else {
+      const list = E.native ? (await E.call("EditorListProjects")) || [] : [];
+      box.innerHTML = `<div class="ed-media-btns"><button class="gal-btn primary" id="edNewProj" title="Start a new, empty project">${svg('<path d="M12 5v14M5 12h14"/>')}<span>New project</span></button></div>`
+        + `<div class="ed-projs">` + list.map(p => {
+          const th = p.thumb && SC ? SC.thumb(p.thumb) : "";
+          return `<div class="ed-proj-row${p.current ? " on" : ""}" data-id="${esc(p.id)}"><div class="ed-proj-th"${th ? ` style="background-image:url('${esc(th)}')"` : ""}></div>`
+            + `<div class="ed-proj-info"><div class="ed-proj-n">${esc(p.name || "Project")}</div><div class="ed-proj-m">${p.items} item${p.items === 1 ? "" : "s"} · ${E.fmt(p.duration || 0)} · ${esc(p.preset || "")} · ${relTime(p.modified)}</div></div>`
+            + `<button class="ed-ico-btn ed-proj-del" title="Delete this project (the clips stay)">${svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>')}</button></div>`;
+        }).join("") + `</div>`;
+      $("#edNewProj").addEventListener("click", newProjectDialog);
+      $$(".ed-proj-row", box).forEach(r => {
+        r.addEventListener("click", async (e) => {
+          if (e.target.closest(".ed-proj-del")) return;
+          if (r.classList.contains("on")) return;
+          pv.pause(); await E.call("EditorOpenProject", r.dataset.id); renderBin(); setTimeout(() => tl.fit(false), 30);
+        });
+        r.querySelector(".ed-proj-del").addEventListener("click", async () => {
+          const ok = SC ? await SC.confirmDouble({ title: "Delete project?", body: "The project file is deleted. Your clips, photos and music are not touched.", confirmLabel: "Delete", secondLabel: "Really delete" }) : true;
+          if (!ok) return;
+          await E.call("EditorDeleteProject", r.dataset.id); renderBin();
+        });
+      });
+    }
+  }
+  function relTime(ms) { const s = (Date.now() - (+ms || 0)) / 1000; if (s < 60) return "just now"; if (s < 3600) return Math.floor(s / 60) + " min ago"; if (s < 86400) return Math.floor(s / 3600) + " h ago"; return Math.floor(s / 86400) + " d ago"; }
+  function onPicked(kind, paths) {
+    if (!paths || !paths.length) return;
+    for (const p of paths) if (!_picked.some(x => x.path === p)) _picked.push({ path: p, kind: kind === "video" ? "video" : kind });
+    (async () => { let t = E.pv.now(); for (const p of paths) { const r = await E.addMedia({ kind: kind === "video" ? "video" : kind, path: p }, kind === "image" ? t : null); if (kind === "image" && r && r.ok) t += 5; } renderBin(); })();
+  }
+  function newProjectDialog() {
+    let preset = "21:9";
+    const ov = modal("New project", `<div class="confirm-body">Pick the shape of the video. You can change it later — the layout follows.</div>`
+      + `<div class="exp-seg ed-np-seg">${PRESETS.map(p => `<button class="share-opt${p === preset ? " on" : ""}" data-p="${p}">${p}<small>${({ "21:9": "Ultrawide", "16:9": "Widescreen", "4:3": "Classic", "9:16": "Phone", "1:1": "Square" })[p]}</small></button>`).join("")}</div>`
+      + `<label class="ed-form-row">Name <input class="ed-in" id="edNpName" placeholder="Project" maxlength="80"></label>`,
+      [["Cancel", "", null], ["Create", "primary", (ov) => { E.call("EditorNewProject", preset, $("#edNpName", ov).value.trim()).then(() => { renderBin(); setTimeout(() => tl.fit(false), 30); }); }]]);
+    $$(".ed-np-seg .share-opt", ov).forEach(b => b.addEventListener("click", () => { preset = b.dataset.p; $$(".ed-np-seg .share-opt", ov).forEach(x => x.classList.toggle("on", x === b)); }));
+    setTimeout(() => $("#edNpName", ov).focus(), 0);
+  }
+
+  // ── stage (preview + handles) ──
+  function fitStage() {
+    const st = $("#edStage"), wrap = $("#edCanvasWrap"); if (!st || !wrap || !E.P) return;
+    const r = st.getBoundingClientRect(); if (r.width < 10 || r.height < 10) return;
+    const { w, h } = E.canvasSize();
+    const pad = 16, s = Math.min((r.width - pad * 2) / w, (r.height - pad * 2) / h);
+    const cw = Math.max(20, Math.floor(w * s)), ch = Math.max(20, Math.floor(h * s));
+    wrap.style.width = cw + "px"; wrap.style.height = ch + "px";
+    pv.resize(cw, ch);
+    renderOverlay();
+  }
+  function stageRect() { const c = $("#edCanvas"); return c ? c.getBoundingClientRect() : null; }
+  /** The item's on-screen rect at the playhead (normalized box) for the current variant. */
+  function liveGeom(it) { const T = pv.now(); return E.geom(it, Math.max(0, Math.min(it.dur, T - it.start)), E.variant); }
+  function itemVisibleNow(it) { const T = pv.now(); return T >= it.start && T < E.end(it); }
+  let _ovSig = "";
+  function renderOverlay() {
+    const ov = $("#edOv"); if (!ov || !E.P) return;
+    const it = selOne();
+    const show = it && E.isVisual(it) && !E.isCaption(it) && itemVisibleNow(it) && !pv.playing;
+    const crop = show && ui.crop && E.kind(it) !== "text";
+    if (!show) { if (_ovSig) { ov.innerHTML = ""; _ovSig = ""; } pv.cropEdit = null; return; }
+    const g = liveGeom(it);
+    const W = ov.clientWidth, H = ov.clientHeight;
+    let r;
+    if (crop) {
+      // crop mode: the whole source is shown (contain) inside the box; the crop window is edited on it
+      pv.cropEdit = it.id;
+      const full = fullSourceRect(it, g, W, H);
+      const c = g.crop;
+      r = { x: full.x + c.x * full.w, y: full.y + c.y * full.h, w: c.w * full.w, h: c.h * full.h };
+      ov._full = full;
+    } else {
+      pv.cropEdit = null;
+      r = g.auto === "cover" || g.auto === "blur" ? { x: 0, y: 0, w: W, h: H } : { x: g.box.x * W, y: g.box.y * H, w: g.box.w * W, h: g.box.h * H };
+    }
+    const sig = [it.id, crop, Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h), W, H, g.auto].join("|");
+    if (sig === _ovSig) return;
+    _ovSig = sig;
+    const hs = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+    ov.innerHTML = (crop ? `<div class="ed-crop-mask" style="clip-path:polygon(0 0,100% 0,100% 100%,0 100%,0 0,${r.x}px ${r.y}px,${r.x}px ${r.y + r.h}px,${r.x + r.w}px ${r.y + r.h}px,${r.x + r.w}px ${r.y}px,${r.x}px ${r.y}px)"></div>` : "")
+      + `<div class="ed-box${crop ? " crop" : ""}${g.auto ? " auto" : ""}" style="left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px">`
+      + (crop ? `<div class="ed-thirds"></div>` : "")
+      + (g.auto ? `<div class="ed-box-hint">Drag to pan the phone crop</div>` : hs.map(h => `<div class="ed-h ed-h-${h}" data-h="${h}"></div>`).join(""))
+      + `</div><div class="ed-guides"></div>`;
+    if (_guideLines.length) drawGuides(_guideLines);   // a drag re-renders the box: keep its guide lines
+  }
+  function fullSourceRect(it, g, W, H) {
+    const sw = +it.srcW || (E.kind(it) === "image" ? +it.srcW : 0) || 16, sh = +it.srcH || 9;
+    const bx = g.box.x * W, by = g.box.y * H, bw = g.box.w * W, bh = g.box.h * H;
+    const s = Math.min(bw / sw, bh / sh);
+    return { x: bx + (bw - sw * s) / 2, y: by + (bh - sh * s) / 2, w: sw * s, h: sh * s };
+  }
+  function wireStage() {
+    const ov = $("#edOv");
+    ov.addEventListener("pointerdown", stageDown);
+    ov.addEventListener("dblclick", (e) => {
+      const it = pickAt(e); if (!it) return;
+      if (E.kind(it) === "text") { E.sel = new Set([it.id]); E.emitSel(); setTimeout(() => { const ta = $(".ed-insp textarea[data-b='text.value']"); ta && (ta.focus(), ta.select()); }, 30); }
+      else if (E.kind(it) !== "text") { ui.crop = !ui.crop; renderOverlay(); renderInspector(); }
+    });
+    ov.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      const it = pickAt(e); if (!it) return;
+      E.sel = new Set([it.id]); E.emitSel();
+      E.menu(e.clientX, e.clientY, [
+        ...LAYOUTS.slice(0, 6).map(([k, l]) => [l, () => layout(k)]),
+        "-",
+        [ui.crop ? "Done cropping" : "Crop  (double-click)", () => { ui.crop = !ui.crop; renderOverlay(); renderInspector(); }],
+        ["Keyframe here  (Shift+K)", () => E.addKeyframeAt(it)],
+        ["Delete", () => E.apply({ op: "delete_items", ids: [it.id] })],
+      ]);
+    });
+    // drops onto the stage = add at the playhead
+    const st = $("#edStage");
+    st.addEventListener("dragover", (e) => { if (E.dragMedia) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } });
+    st.addEventListener("drop", (e) => { if (!E.dragMedia) return; e.preventDefault(); const m = E.dragMedia; E.dragMedia = null; E.addMedia(m, m.kind === "clip" || m.kind === "video" ? null : pv.now()); });
+  }
+  function pickAt(e) {
+    const r = stageRect(); if (!r) return null;
+    const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    const list = pv.activeVisuals(pv.now(), E.variant).slice().reverse();
+    for (const it of list) {
+      const g = liveGeom(it); if (g.hidden) continue;
+      const b = g.auto ? { x: 0, y: 0, w: 1, h: 1 } : g.box;
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+        const tr = E.track(it.track); if (tr && tr.locked) continue;
+        return it;
+      }
+    }
+    return null;
+  }
+  function stageDown(e) {
+    if (e.button !== 0) return;
+    const ov = $("#edOv"), r = stageRect(); if (!r) return;
+    const W = r.width, H = r.height;
+    const handle = e.target.closest(".ed-h"), onBox = e.target.closest(".ed-box");
+    let it = selOne();
+    if (!handle && !onBox) {
+      it = pickAt(e);
+      if (!it) { E.sel.clear(); E.emitSel(); return; }
+      if (!E.sel.has(it.id) || E.sel.size > 1) { E.sel = new Set([it.id]); E.emitSel(); }
+    }
+    if (!it || pv.playing) return;
+    const g = liveGeom(it);
+    const crop = ui.crop && E.kind(it) !== "text";
+    const mode = handle ? handle.dataset.h : "move";
+    const lt = Math.max(0, Math.min(it.dur, pv.now() - it.start));
+    const d = {
+      it, mode, crop, sx: e.clientX, sy: e.clientY, W, H, lt,
+      box: { ...g.box }, cropR: { ...g.crop }, auto: g.auto, full: ov._full,
+      aspect: (g.box.w * W) / Math.max(1, g.box.h * H),
+      cropAspect: cropAspectValue(it),
+    };
+    ov.setPointerCapture(e.pointerId);
+    const move = (ev) => stageMove(d, ev);
+    const up = (ev) => { ov.removeEventListener("pointermove", move); ov.removeEventListener("pointerup", up); ov.removeEventListener("pointercancel", up); try { ov.releasePointerCapture(e.pointerId); } catch {} stageUp(d, ev); };
+    ov.addEventListener("pointermove", move); ov.addEventListener("pointerup", up); ov.addEventListener("pointercancel", up);
+  }
+  function cropAspectValue(it) {
+    const a = ui.cropAspect; if (a === "free") return 0;
+    if (a === "canvas") { const c = E.canvasSize(); return c.w / c.h; }
+    const [x, y] = a.split(":").map(Number); return x / y;
+  }
+  /** Snap candidates in normalized x / y: canvas edges, centre, thirds, other visible items' edges + centres. */
+  function guideLines(self) {
+    const xs = [0, 1 / 3, 0.5, 2 / 3, 1], ys = [0, 1 / 3, 0.5, 2 / 3, 1];
+    for (const o of pv.activeVisuals(pv.now(), E.variant)) {
+      if (o === self) continue;
+      const g = liveGeom(o); if (g.auto || E.isFull(g.box)) continue;
+      xs.push(g.box.x, g.box.x + g.box.w, g.box.x + g.box.w / 2); ys.push(g.box.y, g.box.y + g.box.h, g.box.y + g.box.h / 2);
+    }
+    return { xs, ys };
+  }
+  function snap1(vals, cands, thrN) {
+    let best = null;
+    for (const v of vals) for (const c of cands) { const d = c - v; if (Math.abs(d) <= thrN && (!best || Math.abs(d) < Math.abs(best.d))) best = { d, c }; }
+    return best;
+  }
+  function stageMove(d, e) {
+    const dx = (e.clientX - d.sx) / d.W, dy = (e.clientY - d.sy) / d.H;
+    if (!d.moved && Math.abs(e.clientX - d.sx) + Math.abs(e.clientY - d.sy) < 3) return;
+    d.moved = true;
+    const it = d.it, alt = e.altKey, shift = e.shiftKey;
+    const lines = [];
+    if (d.auto) {
+      // phone: pan the cover crop window across the source
+      const cr = phoneCoverCrop(it, d.cropR);
+      const nx = Math.max(0, Math.min(1 - cr.w, cr.x - dx * cr.w)), ny = Math.max(0, Math.min(1 - cr.h, cr.y - dy * cr.h));
+      d.result = { kind: "phonecrop", crop: { x: r4(nx), y: r4(ny), w: r4(cr.w), h: r4(cr.h) } };
+      it.variants = Object.assign({}, it.variants, { phone: Object.assign({}, (it.variants || {}).phone, { box: { x: 0, y: 0, w: 1, h: 1 }, crop: d.result.crop, fit: "cover" }) });
+      pv.invalidate(); renderOverlay(); return;
+    }
+    if (d.crop) {
+      const full = d.full; if (!full) return;
+      const fx = (e.clientX - d.sx) / full.w, fy = (e.clientY - d.sy) / full.h;
+      let c = { ...d.cropR };
+      if (d.mode === "move") { c.x = Math.max(0, Math.min(1 - c.w, c.x + fx)); c.y = Math.max(0, Math.min(1 - c.h, c.y + fy)); }
+      else {
+        if (d.mode.includes("w")) { const nx = Math.max(0, Math.min(c.x + c.w - 0.02, c.x + fx)); c.w += c.x - nx; c.x = nx; }
+        if (d.mode.includes("e")) c.w = Math.max(0.02, Math.min(1 - c.x, c.w + fx));
+        if (d.mode.includes("n")) { const ny = Math.max(0, Math.min(c.y + c.h - 0.02, c.y + fy)); c.h += c.y - ny; c.y = ny; }
+        if (d.mode.includes("s")) c.h = Math.max(0.02, Math.min(1 - c.y, c.h + fy));
+        const want = d.cropAspect || (shift ? (d.cropR.w * full.w) / (d.cropR.h * full.h) : 0);
+        if (want) {   // keep the crop's PIXEL aspect
+          const srcA = full.w / full.h;
+          if (d.mode === "n" || d.mode === "s") c.w = Math.min(1 - c.x, c.h * want / srcA); else c.h = Math.min(1 - c.y, c.w * srcA / want);
+          if (d.mode.includes("n")) c.y = Math.max(0, d.cropR.y + d.cropR.h - c.h);
+          if (d.mode.includes("w")) c.x = Math.max(0, d.cropR.x + d.cropR.w - c.w);
+        }
+      }
+      c = { x: r4(c.x), y: r4(c.y), w: r4(c.w), h: r4(c.h) };
+      d.result = { kind: "crop", crop: c };
+      setLocal(it, "crop", c, d.lt);
+      pv.invalidate(); renderOverlay(); return;
+    }
+    let b = { ...d.box };
+    const thr = 7 / d.W, thrY = 7 / d.H;
+    const G = alt ? { xs: [], ys: [] } : guideLines(it);
+    if (d.mode === "move") {
+      b.x += dx; b.y += dy;
+      const sx = snap1([b.x, b.x + b.w / 2, b.x + b.w], G.xs, thr), sy = snap1([b.y, b.y + b.h / 2, b.y + b.h], G.ys, thrY);
+      if (sx) { b.x += sx.d; lines.push({ x: sx.c }); }
+      if (sy) { b.y += sy.d; lines.push({ y: sy.c }); }
+    } else {
+      const m = d.mode;
+      let x1 = b.x, y1 = b.y, x2 = b.x + b.w, y2 = b.y + b.h;
+      if (m.includes("w")) x1 += dx; if (m.includes("e")) x2 += dx; if (m.includes("n")) y1 += dy; if (m.includes("s")) y2 += dy;
+      const sx = snap1([m.includes("w") ? x1 : m.includes("e") ? x2 : NaN].filter(v => !isNaN(v)), G.xs, thr);
+      if (sx) { if (m.includes("w")) x1 += sx.d; else x2 += sx.d; lines.push({ x: sx.c }); }
+      const sy = snap1([m.includes("n") ? y1 : m.includes("s") ? y2 : NaN].filter(v => !isNaN(v)), G.ys, thrY);
+      if (sy) { if (m.includes("n")) y1 += sy.d; else y2 += sy.d; lines.push({ y: sy.c }); }
+      const minW = 0.02;
+      if (x2 - x1 < minW) { if (m.includes("w")) x1 = x2 - minW; else x2 = x1 + minW; }
+      if (y2 - y1 < minW) { if (m.includes("n")) y1 = y2 - minW; else y2 = y1 + minW; }
+      b = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+      // Shift (or a corner on a picture): keep the aspect
+      if (shift && m.length === 2) {
+        const a = d.aspect * d.H / d.W;   // normalized aspect
+        if (Math.abs(b.w / a - b.h) > 1e-6) {
+          const h = b.w / a;
+          if (m.includes("n")) b.y = b.y + b.h - h;
+          b.h = h;
+        }
+      }
+    }
+    b = { x: r4(b.x), y: r4(b.y), w: r4(b.w), h: r4(b.h) };
+    d.result = { kind: "box", box: b };
+    setLocal(it, "box", b, d.lt);
+    _guideLines = lines;
+    pv.invalidate(); renderOverlay(); drawGuides(lines);
+  }
+  const r4 = (v) => Math.round(v * 10000) / 10000;
+  function phoneCoverCrop(it, cur) {
+    const ph = E.canvasSize("phone"), sw = +it.srcW || 16, sh = +it.srcH || 9;
+    const ov = it.variants && it.variants.phone;
+    if (ov && ov.crop) return { ...ov.crop };
+    const want = ph.w / ph.h, src = sw / sh;
+    let w = 1, h = 1; if (src > want) w = want / src; else h = src / want;
+    return { x: (1 - w) / 2, y: (1 - h) / 2, w, h };
+  }
+  /** Live (uncommitted) edit of box / crop for the current variant / keyframes. */
+  function setLocal(it, prop, v, lt) {
+    if (E.variant !== "main") {
+      it.variants = Object.assign({}, it.variants); it.variants[E.variant] = Object.assign({}, it.variants[E.variant], { [prop]: v });
+      return;
+    }
+    if (it.kf && it.kf[prop] && it.kf[prop].length) {
+      it.kf = Object.assign({}, it.kf);
+      const arr = it.kf[prop].filter(k => Math.abs(k.t - lt) > 0.0005).concat([Object.assign({ t: lt, ease: ui.kfEase }, v)]).sort((a, b) => a.t - b.t);
+      it.kf[prop] = arr;
+    } else it[prop] = v;
+  }
+  function commitGeom(it, prop, v, lt) {
+    if (E.variant !== "main") return E.apply({ op: "update_item", id: it.id, set: { variants: { [E.variant]: { [prop]: v } } } }, prop === "crop" ? "Phone crop" : "Phone layout");
+    if (it.kf && it.kf[prop] && it.kf[prop].length) return E.apply({ op: "set_keyframe", id: it.id, prop, t: lt, value: v, ease: ui.kfEase }, "Keyframe");
+    return E.apply({ op: "update_item", id: it.id, set: { [prop]: v } }, prop === "crop" ? "Crop" : prop === "box" ? "Move / resize" : "Edit");
+  }
+  async function stageUp(d) {
+    drawGuides([]);
+    if (!d.moved || !d.result) return;
+    const it = d.it;
+    if (d.result.kind === "phonecrop") { await E.apply({ op: "update_item", id: it.id, set: { variants: { phone: { box: { x: 0, y: 0, w: 1, h: 1 }, crop: d.result.crop, fit: "cover" } } } }, "Phone crop"); return; }
+    await commitGeom(it, d.result.kind === "crop" ? "crop" : "box", d.result.kind === "crop" ? d.result.crop : d.result.box, d.lt);
+  }
+  let _guideLines = [];
+  function drawGuides(lines) {
+    _guideLines = lines;
+    const g = $("#edOv .ed-guides"); if (!g) return;
+    g.innerHTML = lines.map(l => l.x != null ? `<div class="ed-guide v" style="left:${(l.x * 100).toFixed(3)}%"></div>` : `<div class="ed-guide h" style="top:${(l.y * 100).toFixed(3)}%"></div>`).join("");
+  }
+  function layout(preset) {
+    const ids = selItems().filter(E.isVisual).map(i => i.id); if (!ids.length) return;
+    E.apply({ op: "layout", ids, preset, variant: E.variant === "main" ? undefined : E.variant }, "Layout");
+  }
+  function setVariant(v) {
+    if (v === "phone" && !E.hasPhone()) {
+      E.apply({ op: "set_project", set: { output: { variants: ((E.P.output && E.P.output.variants) || []).concat([{ name: "phone", canvas: { w: 1080, h: 1920 } }]) } } }, "Add phone version").then(() => setVariant("phone"));
+      return;
+    }
+    E.variant = v;
+    $$("#edVariant .seg-btn").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+    $("#edStage").classList.toggle("phone", v === "phone");
+    fitStage(); pv.invalidate(); renderInspector(); persistUi();
+  }
+  E.setVariant = setVariant;
+
+  // ── transport ──
+  function wireTransport() {
+    $$("[data-tp]").forEach(b => b.addEventListener("click", () => transport(b.dataset.tp)));
+    $("#edVariant").addEventListener("click", (e) => { const b = e.target.closest("[data-v]"); if (b) setVariant(b.dataset.v); });
+    const vol = $("#edVol"); vol.value = ui.vol; vol.addEventListener("input", () => { ui.vol = +vol.value; pv.setVolume(ui.vol); saveUi(); if (SC) SC.paintRangeFills(vol.parentNode); });
+    if (SC) SC.paintRangeFills(vol.parentNode);
+    $("#edPrevRender").addEventListener("click", renderPreviewClip);
+    $("#edMore").addEventListener("click", (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      E.menu(r.left, r.bottom + 4, [
+        [(ui.proxy ? "✓ " : "") + "Smooth playback (preview copies of clips)", () => { ui.proxy = !ui.proxy; pv.proxy = ui.proxy; saveUi(); pv.release(); prepareMedia(); pv.invalidate(); }],
+        [(pv.quality < 1 ? "✓ " : "") + "Half-resolution preview (faster)", () => { pv.quality = pv.quality < 1 ? 1 : 0.5; fitStage(); }],
+        ["Keyboard shortcuts  (?)", showShortcuts],
+      ]);
+    });
+    const play = $('[data-tp="play"]');
+    const paint = () => { play.innerHTML = pv.playing ? svg('<rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/>') : svg('<path d="M7 5l12 7-12 7z" fill="currentColor"/>'); play.classList.toggle("on", pv.playing); };
+    E.emitStatus = () => { paint(); renderOverlay(); if (!pv.playing) { refreshInspectorValues(); persistUi(); } };
+    paint();
+  }
+  function transport(k, shift) {
+    const f = E.frame();
+    switch (k) {
+      case "play": pv.toggle(); break;
+      case "start": pv.seek(0); tl.reveal(0); break;
+      case "end": pv.seek(E.duration()); tl.reveal(E.duration()); break;
+      case "prev": pv.pause(); pv.seek(E.snapFrame(Math.max(0, pv.now() - (shift ? 1 : f)))); tl.reveal(E.t); break;
+      case "next": pv.pause(); pv.seek(E.snapFrame(pv.now() + (shift ? 1 : f))); tl.reveal(E.t); break;
+    }
+  }
+  function editPoints() {
+    const s = new Set([0]); for (const it of E.items()) { s.add(it.start); s.add(E.end(it)); } for (const m of E.P.markers || []) s.add(m.t);
+    return [...s].sort((a, b) => a - b);
+  }
+  let _meterT = 0;
+  function meterLoop() {
+    requestAnimationFrame(meterLoop);
+    if (!visible || !pv.playing) { if (_meterT) { _meterT = 0; paintMeter(null); } return; }
+    const now = performance.now(); if (now - _meterT < 100) return; _meterT = now;
+    paintMeter(pv.loudness());
+  }
+  function paintMeter(l) {
+    const fill = $("#edMeterFill"), txt = $("#edMeterTxt"), tgt = $("#edMeterTgt"); if (!fill) return;
+    const lo = E.P && E.P.output && E.P.output.loudness, target = lo && lo.on ? (+lo.lufs || -14) : null;
+    const pct = (v) => Math.max(0, Math.min(100, (v + 40) / 40 * 100));   // -40 .. 0 LUFS
+    if (tgt) { tgt.hidden = target == null; if (target != null) tgt.style.left = pct(target) + "%"; }
+    if (!l) { fill.style.width = "0%"; txt.textContent = "— LUFS"; fill.className = "ed-meter-fill"; return; }
+    fill.style.width = pct(l.m) + "%";
+    txt.textContent = (l.s > -69 ? l.s.toFixed(1) : "—") + " LUFS";
+    fill.className = "ed-meter-fill" + (l.m > -6 ? " hot" : target != null && Math.abs(l.s - target) <= 2 ? " ok" : "");
+  }
+  function wireSplit() {
+    const sp = $("#edSplit");
+    sp.addEventListener("pointerdown", (e) => {
+      sp.setPointerCapture(e.pointerId);
+      const y0 = e.clientY, h0 = $("#edTl").getBoundingClientRect().height;
+      const move = (ev) => { ui.tlH = Math.max(150, Math.min(innerHeight - 260, h0 - (ev.clientY - y0))); $("#edTl").style.height = ui.tlH + "px"; };
+      const up = () => { sp.removeEventListener("pointermove", move); sp.removeEventListener("pointerup", up); saveUi(); };
+      sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up);
+    });
+  }
+
+  // ── render preview (exact, smooth) ──
+  let _prevBusy = false;
+  function renderPreviewClip() {
+    if (!E.native) return;
+    if (_prevBusy) { E.toast("Render preview", "Already rendering…"); return; }
+    const sel = selItems();
+    let t0, t1;
+    if (sel.length) { t0 = Math.min(...sel.map(i => i.start)); t1 = Math.max(...sel.map(E.end)); }
+    else { t0 = Math.max(0, pv.now() - 2); t1 = t0 + 10; }
+    t1 = Math.min(t1, E.duration()); if (t1 - t0 > 30) t1 = t0 + 30;
+    if (t1 - t0 < 0.2) { E.toast("Render preview", "Nothing to render here."); return; }
+    _prevBusy = true; $("#edPrevRender").classList.add("busy");
+    E.toast("Rendering preview…", E.fmt(t0) + " – " + E.fmt(t1) + " at 540p. It opens when it's ready.");
+    E.bridge().EditorRenderPreview(t0, t1);
+  }
+  function onPreviewRendered(url, t0, t1) {
+    _prevBusy = false; const b = $("#edPrevRender"); if (b) b.classList.remove("busy");
+    if (!url) { E.toast("Render preview failed", "See the log for details."); return; }
+    pv.pause();
+    const ov = modal("Preview " + E.fmt(t0) + " – " + E.fmt(t1), `<video class="ed-prev-video" src="${esc(url)}" controls autoplay playsinline></video>`, [["Close", "primary", null]], "ed-prev-modal");
+    const v = $("video", ov); v.volume = Math.max(0, Math.min(1, pv.volume)); v.muted = pv.volume <= 0;
+  }
+
+  // ── inspector ──
+  let _inspSig = "", B = {};
+  function renderInspector() {
+    const box = $("#edInsp"); if (!box || !E.P) return;
+    const sel = selItems(), it = sel.length === 1 ? sel[0] : null;
+    const struct = inspStruct(sel);
+    const sig = JSON.stringify(struct);
+    if (sig === _inspSig && box.childElementCount) { refreshInspectorValues(); return; }
+    // keep focus where the user is typing when the structure did not really change
+    const focusKey = document.activeElement && box.contains(document.activeElement) ? document.activeElement.dataset.b : null;
+    _inspSig = sig; B = {};
+    let html = "";
+    if (!sel.length) html = E.selMarker ? markerPanel() : projectPanel();
+    else if (!it) html = multiPanel(sel);
+    else if (E.isCaption(it)) html = captionPanel(it);
+    else if (E.kind(it) === "audio") html = musicPanel(it);
+    else html = visualPanel(it);
+    box.innerHTML = html;
+    wireInspector(box);
+    refreshInspectorValues();
+    if (focusKey) { const el = box.querySelector(`[data-b="${focusKey}"]`); if (el) el.focus(); }
+    if (SC) SC.paintRangeFills(box);
+  }
+  function inspStruct(sel) {
+    if (!sel.length) return { p: E.P.id, m: E.selMarker, phone: E.hasPhone(), loud: !!(E.P.output.loudness && E.P.output.loudness.on), markers: (E.P.markers || []).map(m => m.id + m.label + m.t), caps: E.tracks().filter(t => t.kind === "captions").map(t => t.id), v: E.variant };
+    if (sel.length > 1) return { multi: sel.map(i => i.id) };
+    const it = sel[0];
+    return {
+      id: it.id, k: E.kind(it), v: E.variant, crop: ui.crop, kf: it.kf ? Object.keys(it.kf).map(k => k + (it.kf[k] || []).length) : 0,
+      ramp: it.ramp ? it.ramp.length : 0, trans: !!it.trans, phone: E.hasPhone(), pv: !!(it.variants && it.variants.phone), pair: !!it.phonePair,
+      au: it.audio ? ["mic", "chat"].map(k => !!(it.audio[k] && it.audio[k].path)) : 0, duck: !!(it.duck && it.duck.on), ol: it.text ? [!!(it.text.outline || {}).on, !!(it.text.bg || {}).on, !!(it.text.shadow || {}).on] : 0,
+      cs: it.__cap ? JSON.stringify(((E.track(it.__cap) || {}).style || {}).outline) + ((E.track(it.__cap) || {}).style || {}).bg?.on : 0,
+    };
+  }
+  // binding: key → {get, set(v, live)}
+  function bind(key, get, set) { B[key] = { get, set }; return key; }
+  const sec = (id, title, body, open) => `<details class="ed-sec" data-sec="${id}"${open !== false ? " open" : ""}><summary>${esc(title)}</summary><div class="ed-sec-b">${body}</div></details>`;
+  const row = (label, ctl, tip) => `<div class="ed-row"${tip ? ` title="${esc(tip)}"` : ""}><span class="ed-lbl">${esc(label)}</span><span class="ed-ctl">${ctl}</span></div>`;
+  const num = (key, step, min, max, unit) => `<span class="ed-num"><input class="ed-in" type="number" data-b="${key}" step="${step || 0.01}"${min != null ? ` min="${min}"` : ""}${max != null ? ` max="${max}"` : ""}>${unit ? `<i>${unit}</i>` : ""}</span>`;
+  const range = (key, min, max, step) => `<input type="range" class="ed-range" data-b="${key}" min="${min}" max="${max}" step="${step}">`;
+  const toggle = (key, label) => `<button class="toggle" role="switch" aria-checked="false" data-b="${key}" aria-label="${esc(label || key)}"></button>`;
+  const color = (key) => `<input type="color" class="ed-color" data-b="${key}">`;
+  const select = (key, opts) => `<select class="ed-sel" data-b="${key}">${opts.map(o => `<option value="${esc(o[0])}">${esc(o[1])}</option>`).join("")}</select>`;
+  const segb = (key, opts) => `<div class="seg ed-seg" data-b="${key}">${opts.map(o => `<button class="seg-btn" data-v="${esc(o[0])}" title="${esc(o[2] || o[1])}">${o[1]}</button>`).join("")}</div>`;
+  const upd = (id, set, label, merge) => E.apply({ op: "update_item", id, set }, label, merge);
+  const mk = (id, k) => "ins:" + id + ":" + k;
+
+  function projectPanel() {
+    const P = E.P, c = P.canvas, lo = P.output.loudness || { on: true, lufs: -14 }, ph = (P.output.phone || {}).mode || "crop";
+    bind("p.name", () => P.name, (v) => v && E.apply({ op: "set_project", set: { name: v } }, "Rename project"));
+    bind("p.preset", () => c.preset, (v) => E.apply({ op: "set_canvas", preset: v }, "Canvas " + v));
+    bind("p.w", () => c.w, (v) => E.apply({ op: "set_canvas", set: { w: +v } }, "Canvas size"));
+    bind("p.h", () => c.h, (v) => E.apply({ op: "set_canvas", set: { h: +v } }, "Canvas size"));
+    bind("p.fps", () => String(c.fps), (v) => E.apply({ op: "set_canvas", set: { fps: +v } }, "Frame rate"));
+    bind("p.bg", () => c.bg || "#000000", (v, live) => E.apply({ op: "set_canvas", set: { bg: v } }, "Background", live ? "p.bg" : ""));
+    bind("p.loud", () => !!lo.on, (v) => E.apply({ op: "set_project", set: { output: { loudness: { on: v, lufs: lo.lufs || -14 } } } }, v ? "Loudness on" : "Loudness off"));
+    bind("p.lufs", () => String(lo.lufs || -14), (v) => E.apply({ op: "set_project", set: { output: { loudness: { on: true, lufs: +v } } } }, "Loudness target"));
+    bind("p.phone", () => E.hasPhone(), (v) => {
+      const vars = ((P.output && P.output.variants) || []).filter(x => x.name !== "phone");
+      if (v) vars.push({ name: "phone", canvas: { w: 1080, h: 1920 } });
+      E.apply({ op: "set_project", set: { output: { variants: vars } } }, v ? "Add phone version" : "Remove phone version");
+      if (!v && E.variant === "phone") setVariant("main");
+    });
+    bind("p.phmode", () => ph, (v) => E.apply({ op: "set_project", set: { output: { phone: { mode: v } } } }, "Phone mode"));
+    const markers = (P.markers || []).slice().sort((a, b) => a.t - b.t);
+    return `<div class="ed-insp-h">Project</div>`
+      + sec("canvas", "Canvas", row("Name", `<input class="ed-in" data-b="p.name" maxlength="80">`)
+        + row("Shape", segb("p.preset", PRESETS.map(p => [p, p])))
+        + row("Size", `${num("p.w", 2, 16, 8192)}<span class="ed-x">×</span>${num("p.h", 2, 16, 8192)}`, "Output size in pixels (the export can scale it down)")
+        + row("Frame rate", select("p.fps", [["24", "24"], ["30", "30"], ["60", "60"], ["120", "120"], ["144", "144"]]))
+        + row("Background", color("p.bg"), "Shown where nothing covers the canvas"))
+      + sec("sound", "Sound", row("Loudness", toggle("p.loud", "Level the loudness"), "Levels the whole export to a set loudness (like YouTube / Discord)")
+        + row("Target", select("p.lufs", [["-14", "-14 LUFS (YouTube, Spotify)"], ["-16", "-16 LUFS (podcasts, Apple)"], ["-23", "-23 LUFS (TV broadcast)"]]))
+        + `<div class="ed-hint">The meter under the preview shows the loudness while playing.</div>`)
+      + sec("phone", "Phone version (9:16)", row("Make a phone version", toggle("p.phone", "Phone version"), "Every export can also make a 9:16 copy for TikTok / Shorts")
+        + row("Full-frame clips", segb("p.phmode", [["crop", "Crop window", "Crop each clip to 9:16 (drag in the phone preview to pan)"], ["blur", "Blurred background", "Fit the whole picture over a blurred copy"]]))
+        + `<div class="ed-hint">Switch the preview to <b>Phone</b> to place things for the phone version. A clip's right-click menu has <b>Phone layout from two crops</b> (e.g. game on top, facecam below).</div>`)
+      + sec("markers", "Markers", (markers.length ? `<div class="ed-list">` + markers.map(m => `<div class="ed-li" data-mk="${esc(m.id)}"><span class="ed-dot" style="background:${esc(m.color || "#ffb030")}"></span><span class="ed-li-t">${E.fmt(m.t, true)}</span><span class="ed-li-n">${esc(m.label || "Marker")}</span><button class="ed-mini" data-mk-edit="${esc(m.id)}">Edit</button></div>`).join("") + `</div>` : `<div class="ed-hint">Press <b>M</b> (or double-click the ruler) to drop a marker at the playhead. Clip bookmarks show as yellow dots on clips.</div>`), markers.length > 0)
+      + sec("captions", "Captions", `<button class="gal-btn" data-act="gen-caps">${ICO.cc}<span>Generate captions</span></button><div class="ed-hint">Captions appear on their own track. Select a caption to edit its text, timing and style.</div>`, false)
+      + sec("keys", "Shortcuts", shortcutsHtml(), false);
+  }
+  function markerPanel() {
+    const m = (E.P.markers || []).find(x => x.id === E.selMarker); if (!m) return projectPanel();
+    bind("m.label", () => m.label || "", (v) => E.apply({ op: "update_marker", id: m.id, set: { label: v } }, "Rename marker"));
+    bind("m.t", () => r3(m.t), (v) => E.apply({ op: "update_marker", id: m.id, set: { t: +v } }, "Move marker"));
+    bind("m.color", () => m.color || "#ffb030", (v) => E.apply({ op: "update_marker", id: m.id, set: { color: v } }, "Marker colour"));
+    return `<div class="ed-insp-h">Marker</div>` + sec("m", "Marker", row("Label", `<input class="ed-in" data-b="m.label" maxlength="60">`) + row("Time", num("m.t", 0.01, 0, null, "s")) + row("Colour", color("m.color"))
+      + `<div class="ed-btnrow"><button class="gal-btn" data-act="del-marker">Delete marker</button></div>`);
+  }
+  function multiPanel(sel) {
+    const vis = sel.filter(E.isVisual).length;
+    return `<div class="ed-insp-h">${sel.length} items</div>`
+      + (vis >= 2 ? sec("lay", "Arrange", `<div class="ed-lay-grid">${[["side", "Side by side"], ["stack", "Stacked"], ["grid", "Grid 2×2"], ["full", "All full"]].map(([k, l]) => `<button class="ed-lay" data-layout="${k}" title="${l}">${layIcon(k)}<span>${l}</span></button>`).join("")}</div>`) : "")
+      + `<div class="ed-btnrow"><button class="gal-btn" data-act="dup">Duplicate</button><button class="gal-btn" data-act="del">Delete</button></div>`;
+  }
+  function timingRows(it) {
+    bind("start", () => r3(it.start), (v) => E.apply({ op: "move_item", id: it.id, start: Math.max(0, +v) }, "Move"));
+    bind("dur", () => r3(it.dur), (v) => E.apply({ op: "trim_item", id: it.id, edge: "end", t: it.start + Math.max(0.05, +v) }, "Length"));
+    let h = row("Start", num("start", 0.01, 0, null, "s")) + row("Length", num("dur", 0.01, 0.05, null, "s"));
+    if (E.kind(it) === "video" || E.kind(it) === "audio") {
+      bind("in", () => r3(it.in || 0), (v) => upd(it.id, { in: Math.max(0, Math.min((+it.srcDur || 1e9) - 0.05, +v)) }, "Source in"));
+      h += row("From source", num("in", 0.01, 0, null, "s"), "Where in the source file this item starts");
+    }
+    if (E.kind(it) !== "audio") {
+      bind("fadeIn", () => r3(it.fadeIn || 0), (v) => upd(it.id, { fadeIn: Math.max(0, +v) }, "Fade in"));
+      bind("fadeOut", () => r3(it.fadeOut || 0), (v) => upd(it.id, { fadeOut: Math.max(0, +v) }, "Fade out"));
+      h += row("Fade in / out", `${num("fadeIn", 0.05, 0, null)}${num("fadeOut", 0.05, 0, null, "s")}`, "Picture fades (drag the dots on the timeline item too)");
+    }
+    return h;
+  }
+  function visualPanel(it) {
+    const k = E.kind(it), V = E.variant;
+    const title = k === "video" ? (it.name || (it.clip && SC ? SC.clipTitle(it.clip) : E.fileName(it.src))) : k === "image" ? E.fileName(it.src) : "Text";
+    let h = `<div class="ed-insp-h"><span class="ed-kind ${k}">${k === "video" ? "Clip" : k === "image" ? "Photo" : "Text"}</span>${esc(title || "")}</div>`;
+    if (V === "phone") h += `<div class="ed-note">Editing the <b>phone version</b> — position and crop changes here only affect the 9:16 export.</div>`;
+    if (k === "text") h += textSection(it);
+    h += sec("time", "Timing", timingRows(it));
+    if (k === "video") h += speedSection(it);
+    h += layoutSection(it);
+    if (k !== "text") h += cropSection(it);
+    h += kfSection(it);
+    h += transSection(it);
+    if (k === "video") h += audioSection(it);
+    if (E.hasPhone() || k === "video") h += phoneSection(it);
+    h += `<div class="ed-btnrow"><button class="gal-btn" data-act="split" title="Split at the playhead (S)">Split</button><button class="gal-btn" data-act="dup" title="Ctrl+D">Duplicate</button><button class="gal-btn" data-act="del" title="Delete">Delete</button></div>`;
+    return h;
+  }
+  function textSection(it) {
+    const t = () => it.text || {};
+    const tset = (patch, label, merge) => upd(it.id, { text: patch }, label, merge);
+    bind("text.value", () => t().value || "", (v, live) => tset({ value: v }, "Edit text", live ? mk(it.id, "tv") : ""));
+    bind("text.font", () => t().font || "Segoe UI", (v) => tset({ font: v }, "Font"));
+    bind("text.size", () => +t().size || 0.075, (v, live) => tset({ size: +v }, "Text size", mk(it.id, "ts")));
+    bind("text.bold", () => !!t().bold, (v) => tset({ bold: v }, "Bold"));
+    bind("text.italic", () => !!t().italic, (v) => tset({ italic: v }, "Italic"));
+    bind("text.color", () => t().color || "#ffffff", (v) => tset({ color: v }, "Text colour", mk(it.id, "tc")));
+    bind("text.align", () => t().align || "center", (v) => tset({ align: v }, "Align"));
+    bind("text.valign", () => t().valign || "middle", (v) => tset({ valign: v }, "Align"));
+    bind("text.ol", () => !!(t().outline || {}).on, (v) => tset({ outline: { on: v } }, "Outline"));
+    bind("text.olc", () => (t().outline || {}).color || "#000000", (v) => tset({ outline: { color: v } }, "Outline colour", mk(it.id, "toc")));
+    bind("text.olw", () => +(t().outline || {}).width || 0.1, (v) => tset({ outline: { width: +v } }, "Outline width", mk(it.id, "tow")));
+    bind("text.sh", () => !!(t().shadow || {}).on, (v) => tset({ shadow: { on: v } }, "Shadow"));
+    bind("text.bg", () => !!(t().bg || {}).on, (v) => tset({ bg: { on: v } }, "Text background"));
+    bind("text.bgc", () => (t().bg || {}).color || "#000000", (v) => tset({ bg: { color: v } }, "Background colour", mk(it.id, "tbc")));
+    bind("text.bgo", () => (t().bg || {}).opacity == null ? 0.55 : +(t().bg || {}).opacity, (v) => tset({ bg: { opacity: +v } }, "Background opacity", mk(it.id, "tbo")));
+    const tx = t();
+    return sec("text", "Text", `<textarea class="ed-ta" data-b="text.value" rows="3" spellcheck="true" placeholder="Type your text"></textarea>`
+      + row("Font", select("text.font", FONTS.map(f => [f, f])))
+      + row("Size", range("text.size", 0.02, 0.3, 0.005), "Relative to the canvas — stays readable in the phone version")
+      + row("Style", `<span class="ed-inline-ctl">${toggle("text.bold", "Bold")}<b>B</b>${toggle("text.italic", "Italic")}<i>I</i></span>`)
+      + row("Colour", color("text.color"))
+      + row("Align", segb("text.align", [["left", "Left"], ["center", "Centre"], ["right", "Right"]]))
+      + row("Vertical", segb("text.valign", [["top", "Top"], ["middle", "Middle"], ["bottom", "Bottom"]]))
+      + row("Outline", `<span class="ed-inline-ctl">${toggle("text.ol", "Outline")}${(tx.outline || {}).on ? color("text.olc") + range("text.olw", 0.02, 0.3, 0.01) : ""}</span>`)
+      + row("Shadow", toggle("text.sh", "Shadow"))
+      + row("Background", `<span class="ed-inline-ctl">${toggle("text.bg", "Background")}${(tx.bg || {}).on ? color("text.bgc") + range("text.bgo", 0, 1, 0.05) : ""}</span>`));
+  }
+  function speedSection(it) {
+    bind("speed", () => String(it.speed == null ? 1 : it.speed), (v) => setSpeed(it, +v));
+    bind("speedr", () => it.speed == null ? 1 : it.speed, (v, live) => setSpeed(it, +v, live));
+    bind("interp", () => it.interp || "none", (v) => upd(it.id, { interp: v }, "Slow-motion smoothing"));
+    const ramp = it.ramp || [];
+    const rampRows = ramp.map((p, i) => {
+      bind("ramp." + i + ".t", () => r3(p.t), (v) => setRamp(it, i, { t: Math.max(0, Math.min(it.dur, +v)) }));
+      bind("ramp." + i + ".v", () => p.v, (v) => setRamp(it, i, { v: Math.max(0.1, Math.min(4, +v)) }));
+      bind("ramp." + i + ".e", () => p.ease || "linear", (v) => setRamp(it, i, { ease: v }));
+      return `<div class="ed-ramp-row">${num("ramp." + i + ".t", 0.05, 0, null, "s")}${num("ramp." + i + ".v", 0.05, 0.1, 4, "×")}${select("ramp." + i + ".e", EASES)}<button class="ed-mini" data-ramp-del="${i}" title="Remove this point">✕</button></div>`;
+    }).join("");
+    return sec("speed", "Speed", row("Speed", select("speed", [["0.25", "0.25× slow-mo"], ["0.5", "0.5× slow-mo"], ["0.75", "0.75×"], ["1", "1× normal"], ["1.5", "1.5×"], ["2", "2× fast"], ["4", "4× fast"]]), "Changes the clip's length")
+      + row("", range("speedr", 0.1, 4, 0.05))
+      + row("Smooth slow-mo", segb("interp", [["none", "Off", "Repeat frames (sharp)"], ["blend", "Blend", "Blend neighbouring frames"], ["mci", "Motion", "Make in-between frames from motion (slowest export)"]]))
+      + `<div class="ed-sub">Speed ramp${ramp.length ? "" : " <span class='ed-hint-inline'>— speed changes over time</span>"}</div>`
+      + (ramp.length ? `<div class="ed-ramp-h"><span>At</span><span>Speed</span><span>Curve</span></div>` + rampRows : "")
+      + `<div class="ed-btnrow"><button class="ed-mini" data-act="ramp-add" title="Add a ramp point at the playhead">+ Point at playhead</button><button class="ed-mini" data-act="ramp-slowmid" title="Normal → slow-mo in the middle → normal">Slow-mo moment</button>${ramp.length ? `<button class="ed-mini" data-act="ramp-clear">Clear ramp</button>` : ""}</div>`, !!(it.ramp && it.ramp.length) || (it.speed && it.speed !== 1));
+  }
+  function setSpeed(it, v, live) {
+    v = Math.max(0.1, Math.min(4, v || 1));
+    // keep the same source part: length scales with 1/speed (bounded by the source)
+    const used = E.srcOffset(it, it.dur);
+    let dur = used / v; if (+it.srcDur > 0) dur = Math.min(dur, (it.srcDur - (it.in || 0)) / v);
+    return E.apply({ op: "update_item", id: it.id, set: { speed: v, dur: Math.max(0.05, Math.round(dur * 1e4) / 1e4), ramp: null } }, "Speed " + v + "×", live ? mk(it.id, "spd") : "");
+  }
+  function setRamp(it, i, patch) {
+    const ramp = (it.ramp || []).map(p => Object.assign({}, p));
+    Object.assign(ramp[i], patch); ramp.sort((a, b) => a.t - b.t);
+    return upd(it.id, { ramp }, "Speed ramp");
+  }
+  function layoutSection(it) {
+    const V = E.variant, g = E.geom(it, Math.max(0, pv.now() - it.start), V);
+    const boxOf = () => E.geom(it, Math.max(0, Math.min(it.dur, pv.now() - it.start)), V).box;
+    const setBox = (patch) => { const b = Object.assign({}, boxOf(), patch); return commitGeom(it, "box", { x: r4(b.x), y: r4(b.y), w: r4(Math.max(0.01, b.w)), h: r4(Math.max(0.01, b.h)) }, Math.max(0, Math.min(it.dur, pv.now() - it.start))); };
+    for (const k of ["x", "y", "w", "h"]) bind("box." + k, () => Math.round(boxOf()[k] * 1000) / 10, (v) => setBox({ [k]: +v / 100 }));
+    bind("fit", () => (V !== "main" && it.variants && it.variants[V] && it.variants[V].fit) || it.fit || "contain", (v) => V === "main" ? upd(it.id, { fit: v }, "Fit") : upd(it.id, { variants: { [V]: { fit: v } } }, "Fit"));
+    bind("opacity", () => E.kfAt(it, "opacity", Math.max(0, pv.now() - it.start), it.opacity == null ? 1 : +it.opacity), (v, live) => {
+      const lt = Math.max(0, Math.min(it.dur, pv.now() - it.start));
+      if (it.kf && it.kf.opacity && it.kf.opacity.length) return E.apply({ op: "set_keyframe", id: it.id, prop: "opacity", t: lt, value: +v, ease: ui.kfEase }, "Opacity keyframe", mk(it.id, "opk" + lt));
+      return upd(it.id, { opacity: +v }, "Opacity", mk(it.id, "op"));
+    });
+    return sec("layout", "Position", `<div class="ed-lay-grid">${LAYOUTS.map(([k, l]) => `<button class="ed-lay" data-layout="${k}" title="${l}">${layIcon(k)}</button>`).join("")}</div>`
+      + (E.kind(it) !== "text" ? row("Fit", segb("fit", [["contain", "Fit", "Show the whole picture"], ["cover", "Fill", "Fill the box, cut the edges"], ["fill", "Stretch", "Stretch to the box"]])) : "")
+      + row("X / Y", `${num("box.x", 0.5, -100, 200)}${num("box.y", 0.5, -100, 200, "%")}`)
+      + row("W / H", `${num("box.w", 0.5, 1, 300)}${num("box.h", 0.5, 1, 300, "%")}`)
+      + row("Opacity", range("opacity", 0, 1, 0.01))
+      + (g.auto ? `<div class="ed-hint">Phone: this full-frame clip is cropped to 9:16 automatically. Drag it in the preview to pan.</div>` : `<div class="ed-hint">Drag in the preview to move; handles resize (Shift keeps the shape, Alt turns snapping off).</div>`));
+  }
+  function layIcon(k) {
+    const r = { full: [0, 0, 24, 14], center: [5, 3, 14, 8], left: [0, 0, 12, 14], right: [12, 0, 12, 14], top: [0, 0, 24, 7], bottom: [0, 7, 24, 7], "pip-tl": [1, 1, 8, 5], "pip-tr": [15, 1, 8, 5], "pip-bl": [1, 8, 8, 5], "pip-br": [15, 8, 8, 5], side: [0, 0, 12, 14, 12, 0, 12, 14], stack: [0, 0, 24, 7, 0, 7, 24, 7], grid: [0, 0, 12, 7, 12, 0, 12, 7, 0, 7, 12, 7, 12, 7, 12, 7] }[k] || [0, 0, 24, 14];
+    let rects = ""; for (let i = 0; i < r.length; i += 4) rects += `<rect x="${r[i] + 0.5}" y="${r[i + 1] + 0.5}" width="${r[i + 2] - 1}" height="${r[i + 3] - 1}" rx="1" fill="currentColor" opacity=".75"/>`;
+    return `<svg viewBox="0 0 24 14" width="30" height="18"><rect x=".5" y=".5" width="23" height="13" rx="1.5" fill="none" stroke="currentColor" opacity=".45"/>${rects}</svg>`;
+  }
+  function cropSection(it) {
+    const V = E.variant;
+    const cropOf = () => E.geom(it, Math.max(0, Math.min(it.dur, pv.now() - it.start)), V).crop;
+    for (const k of ["x", "y", "w", "h"]) bind("crop." + k, () => Math.round(cropOf()[k] * 1000) / 10, (v) => { const c = Object.assign({}, cropOf(), { [k]: Math.max(0, Math.min(1, +v / 100)) }); c.w = Math.min(c.w, 1 - c.x); c.h = Math.min(c.h, 1 - c.y); return commitGeom(it, "crop", { x: r4(c.x), y: r4(c.y), w: r4(c.w), h: r4(c.h) }, Math.max(0, pv.now() - it.start)); });
+    bind("cropAspect", () => ui.cropAspect, (v) => { ui.cropAspect = v; if (v !== "free") applyCropAspect(it, v); });
+    return sec("crop", "Crop", `<div class="ed-btnrow"><button class="gal-btn${ui.crop ? " primary" : ""}" data-act="crop">${ui.crop ? "Done cropping" : "Crop in the preview"}</button><button class="ed-mini" data-act="crop-reset">Reset</button></div>`
+      + row("Shape", segb("cropAspect", [["free", "Free"], ["canvas", "Canvas"], ["16:9", "16:9"], ["21:9", "21:9"], ["9:16", "9:16"], ["1:1", "1:1"], ["4:3", "4:3"]]))
+      + row("X / Y", `${num("crop.x", 0.5, 0, 100)}${num("crop.y", 0.5, 0, 100, "%")}`)
+      + row("W / H", `${num("crop.w", 0.5, 1, 100)}${num("crop.h", 0.5, 1, 100, "%")}`), ui.crop || !E.isFull(it.crop));
+  }
+  function applyCropAspect(it, a) {
+    const sw = +it.srcW || 16, sh = +it.srcH || 9;
+    let want; if (a === "canvas") { const c = E.canvasSize(); want = c.w / c.h; } else { const [x, y] = a.split(":").map(Number); want = x / y; }
+    const cur = E.geom(it, Math.max(0, pv.now() - it.start), E.variant).crop;
+    const cx = cur.x + cur.w / 2, cy = cur.y + cur.h / 2;
+    let w = cur.w, h = w * (sw / sh) / want;
+    if (h > 1) { h = 1; w = h * want / (sw / sh); }
+    const c = { x: Math.max(0, Math.min(1 - w, cx - w / 2)), y: Math.max(0, Math.min(1 - h, cy - h / 2)), w, h };
+    commitGeom(it, "crop", { x: r4(c.x), y: r4(c.y), w: r4(c.w), h: r4(c.h) }, Math.max(0, pv.now() - it.start));
+  }
+  function kfSection(it) {
+    bind("kfEase", () => ui.kfEase, (v) => { ui.kfEase = v; saveUi(); });
+    const lt = Math.max(0, Math.min(it.dur, pv.now() - it.start));
+    const list = [];
+    for (const p of ["box", "crop", "opacity"]) for (const k of ((it.kf || {})[p] || [])) list.push({ p, k });
+    list.sort((a, b) => a.k.t - b.k.t);
+    const name = { box: "Position", crop: "Zoom / pan", opacity: "Opacity" };
+    return sec("kf", "Keyframes (zoom / pan)", `<div class="ed-hint">Keyframes animate position, crop (zoom / pan) and opacity. With keyframes on, moving or cropping in the preview sets a keyframe at the playhead.</div>`
+      + `<div class="ed-btnrow"><button class="ed-mini" data-kf-add="box" title="Keyframe the position here (Shift+K)">◆ Position</button><button class="ed-mini" data-kf-add="crop" title="Keyframe the crop here — zoom / pan">◆ Zoom / pan</button><button class="ed-mini" data-kf-add="opacity" title="Keyframe the opacity here">◆ Opacity</button></div>`
+      + `<div class="ed-btnrow"><button class="ed-mini" data-act="zoom-in" title="Slow zoom in over the whole item">Ken Burns zoom in</button><button class="ed-mini" data-act="zoom-punch" title="Quick punch-in at the playhead">Punch in here</button></div>`
+      + row("Next keyframe curve", select("kfEase", EASES))
+      + (list.length ? `<div class="ed-list">` + list.map(({ p, k }) => `<div class="ed-li${Math.abs(k.t - lt) < 0.02 ? " on" : ""}"><span class="ed-kf-dot ${p}">◆</span><span class="ed-li-t">${E.fmt(it.start + k.t, true)}</span><span class="ed-li-n">${name[p]} · ${esc((EASES.find(e => e[0] === k.ease) || ["", "Linear"])[1])}</span><button class="ed-mini" data-kf-go="${k.t}">Go</button><button class="ed-mini" data-kf-del="${p}|${k.t}">✕</button></div>`).join("") + `</div>` : ""), !!it.kf);
+  }
+  function transSection(it) {
+    bind("trans.type", () => (it.trans && it.trans.type) || "none", (v) => E.apply({ op: "set_transition", id: it.id, type: v, dur: (it.trans && it.trans.dur) || 0.5 }, v === "none" ? "Remove transition" : "Transition"));
+    bind("trans.dur", () => (it.trans && it.trans.dur) || 0.5, (v) => it.trans && E.apply({ op: "set_transition", id: it.id, type: it.trans.type, dur: +v }, "Transition length"));
+    return sec("transition", "Transition in", row("Type", select("trans.type", [["none", "None (cut)"]].concat(TRANSITIONS.map(t => [t, TRANS_LABEL[t]]))), "Blends in from the item before it on the same track")
+      + (it.trans ? row("Length", num("trans.dur", 0.05, 0.05, 10, "s")) : "")
+      + `<div class="ed-hint">Pick a type to overlap this item with the one before it. Right-click an item for a quick cross fade.</div>`, !!it.trans);
+  }
+  function audioSection(it) {
+    const au = it.audio || {};
+    const rowFor = (k, label, tip) => {
+      const s = au[k] || {}, has = k === "game" || !!s.path;
+      bind("au." + k, () => k === "game" ? s.on !== false : !!s.on, (v) => upd(it.id, { audio: { [k]: { on: v } } }, label + (v ? " on" : " off")));
+      bind("au." + k + ".v", () => s.vol == null ? 1 : +s.vol, (v) => upd(it.id, { audio: { [k]: { vol: +v } } }, label + " volume", mk(it.id, "au" + k)));
+      return `<div class="ed-au${has ? "" : " off"}" title="${esc(has ? tip : "This clip has no " + label.toLowerCase() + " recording")}">${has ? toggle("au." + k, label) : `<button class="toggle" disabled aria-checked="false"></button>`}<span class="ed-au-l">${label}</span>${has ? range("au." + k + ".v", 0, 2, 0.01) : `<span class="ed-hint-inline">none</span>`}</div>`;
+    };
+    return sec("audio", "Sound", rowFor("game", "Game", "The clip's own sound") + rowFor("mic", "Mic", "Your microphone (recorded separately)") + rowFor("chat", "Chat", "Voice chat (Discord etc., recorded separately)")
+      + `<div class="ed-hint">Volume up to 200%. Mute or solo whole tracks on the timeline's left.</div>`);
+  }
+  function phoneSection(it) {
+    const pvn = it.variants && it.variants.phone, hidden = !!(pvn && pvn.hidden);
+    bind("ph.hide", () => hidden, (v) => upd(it.id, { variants: { phone: { hidden: v } } }, v ? "Hide in phone version" : "Show in phone version"));
+    return sec("phone", "Phone version", (E.hasPhone() ? row("Hide in phone version", toggle("ph.hide", "Hide in phone version")) : "")
+      + `<div class="ed-btnrow">${E.kind(it) === "video" ? `<button class="ed-mini" data-act="phone-two" title="Top half = one crop, bottom half = another crop of this clip (e.g. game + facecam)">Phone layout from two crops</button>` : ""}`
+      + `${E.variant === "main" ? `<button class="ed-mini" data-act="phone-edit">Edit in phone preview</button>` : ""}${pvn && (pvn.box || pvn.crop) ? `<button class="ed-mini" data-act="phone-reset">Reset phone layout</button>` : ""}</div>`
+      + (it.phonePair ? `<div class="ed-hint">This is the bottom crop of a phone layout — it only shows in the phone version.</div>` : ""), E.variant === "phone" || !!pvn);
+  }
+  function musicPanel(it) {
+    const d = it.duck || {};
+    bind("vol", () => it.vol == null ? 1 : +it.vol, (v) => upd(it.id, { vol: +v }, "Music volume", mk(it.id, "vol")));
+    bind("mfadeIn", () => r3(it.fadeIn || 0), (v) => upd(it.id, { fadeIn: Math.max(0, +v) }, "Fade in"));
+    bind("mfadeOut", () => r3(it.fadeOut || 0), (v) => upd(it.id, { fadeOut: Math.max(0, +v) }, "Fade out"));
+    bind("duck.on", () => !!d.on, (v) => upd(it.id, { duck: { on: v, by: d.by || ["mic", "chat"], db: d.db == null ? -12 : d.db, attack: d.attack || 80, release: d.release || 400 } }, v ? "Ducking on" : "Ducking off"));
+    for (const k of ["mic", "chat", "game"]) bind("duck.by." + k, () => (d.by || ["mic", "chat"]).includes(k), (v) => { const by = new Set(d.by || ["mic", "chat"]); v ? by.add(k) : by.delete(k); upd(it.id, { duck: { by: [...by] } }, "Ducking"); });
+    bind("duck.db", () => d.db == null ? -12 : +d.db, (v) => upd(it.id, { duck: { db: +v } }, "Ducking amount", mk(it.id, "ddb")));
+    bind("duck.attack", () => d.attack || 80, (v) => upd(it.id, { duck: { attack: +v } }, "Ducking speed"));
+    bind("duck.release", () => d.release || 400, (v) => upd(it.id, { duck: { release: +v } }, "Ducking speed"));
+    return `<div class="ed-insp-h"><span class="ed-kind audio">Music</span>${esc(it.name || E.fileName(it.src))}</div>`
+      + sec("m", "Music", row("Volume", range("vol", 0, 2, 0.01)) + timingRows(it) + row("Fade in / out", `${num("mfadeIn", 0.1, 0)}${num("mfadeOut", 0.1, 0, null, "s")}`))
+      + sec("duck", "Ducking", row("Lower under voices", toggle("duck.on", "Ducking"), "Turns the music down while someone talks")
+        + (d.on ? row("Listen to", `<span class="ed-inline-ctl">${toggle("duck.by.mic", "Mic")}Mic ${toggle("duck.by.chat", "Chat")}Chat ${toggle("duck.by.game", "Game")}Game</span>`)
+          + row("Lower by", `${range("duck.db", -30, -3, 1)}<span class="ed-val" data-show="duck.db"></span>`)
+          + row("Down / back up", `${num("duck.attack", 10, 10, 2000)}${num("duck.release", 10, 50, 5000, "ms")}`) : "")
+        + `<div class="ed-hint">The preview plays the ducking too.</div>`)
+      + `<div class="ed-btnrow"><button class="gal-btn" data-act="split">Split</button><button class="gal-btn" data-act="dup">Duplicate</button><button class="gal-btn" data-act="del">Delete</button></div>`;
+  }
+  function captionPanel(c) {
+    const tr = E.track(c.__cap) || {}, st = tr.style || {};
+    const cset = (set, label, merge) => E.apply({ op: "update_item", id: c.id, set }, label, merge);
+    const sset = (patch, label, merge) => E.apply({ op: "update_track", id: tr.id, set: { style: patch } }, label, merge);
+    bind("cap.text", () => c.text || "", (v, live) => cset({ text: v, words: null }, "Edit caption", live ? mk(c.id, "ct") : ""));
+    bind("cap.start", () => r3(c.start), (v) => E.apply({ op: "move_item", id: c.id, start: Math.max(0, +v) }, "Move caption"));
+    bind("cap.dur", () => r3(c.dur), (v) => cset({ dur: Math.max(0.05, +v) }, "Caption length"));
+    bind("cs.font", () => st.font || "Segoe UI", (v) => sset({ font: v }, "Caption font"));
+    bind("cs.size", () => +st.size || 0.055, (v) => sset({ size: +v }, "Caption size", mk(tr.id, "cs")));
+    bind("cs.color", () => st.color || "#ffffff", (v) => sset({ color: v }, "Caption colour", mk(tr.id, "cc")));
+    bind("cs.bold", () => st.bold !== false, (v) => sset({ bold: v }, "Caption bold"));
+    bind("cs.ol", () => !!(st.outline || {}).on, (v) => sset({ outline: { on: v } }, "Caption outline"));
+    bind("cs.olc", () => (st.outline || {}).color || "#000000", (v) => sset({ outline: { color: v } }, "Outline colour", mk(tr.id, "coc")));
+    bind("cs.bg", () => !!(st.bg || {}).on, (v) => sset({ bg: { on: v } }, "Caption box"));
+    bind("cs.bgo", () => (st.bg || {}).opacity == null ? 0.55 : +(st.bg || {}).opacity, (v) => sset({ bg: { opacity: +v } }, "Caption box", mk(tr.id, "cbo")));
+    bind("cs.y", () => (st.pos || {}).y == null ? 0.86 : +(st.pos || {}).y, (v) => sset({ pos: { x: (st.pos || {}).x == null ? 0.5 : st.pos.x, y: +v } }, "Caption position", mk(tr.id, "cy")));
+    bind("cs.align", () => st.align || "center", (v) => sset({ align: v }, "Caption align"));
+    bind("cs.hl", () => !!st.highlight, (v) => sset({ highlight: v ? "#ffd23f" : "" }, "Word highlight"));
+    bind("cs.hlc", () => st.highlight || "#ffd23f", (v) => sset({ highlight: v }, "Highlight colour", mk(tr.id, "chl")));
+    return `<div class="ed-insp-h"><span class="ed-kind caption">Caption</span>${esc((c.text || "").slice(0, 40))}</div>`
+      + sec("cap", "Caption", `<textarea class="ed-ta" data-b="cap.text" rows="3" placeholder="What is said"></textarea>`
+        + row("Start", num("cap.start", 0.01, 0, null, "s")) + row("Length", num("cap.dur", 0.01, 0.05, null, "s"))
+        + (c.words && c.words.length ? `<div class="ed-hint">${c.words.length} timed words (editing the text drops the word timing).</div>` : "")
+        + `<div class="ed-btnrow"><button class="ed-mini" data-act="cap-add">+ Caption after</button><button class="ed-mini" data-act="split">Split at playhead</button><button class="ed-mini" data-act="del">Delete</button></div>`)
+      + sec("cstyle", "Caption style (whole track)", row("Font", select("cs.font", FONTS.map(f => [f, f]))) + row("Size", range("cs.size", 0.03, 0.12, 0.002)) + row("Colour", color("cs.color")) + row("Bold", toggle("cs.bold", "Bold"))
+        + row("Outline", `<span class="ed-inline-ctl">${toggle("cs.ol", "Outline")}${(st.outline || {}).on ? color("cs.olc") : ""}</span>`)
+        + row("Box behind", `<span class="ed-inline-ctl">${toggle("cs.bg", "Box")}${(st.bg || {}).on ? range("cs.bgo", 0, 1, 0.05) : ""}</span>`)
+        + row("Height", range("cs.y", 0.08, 0.95, 0.01)) + row("Align", segb("cs.align", [["left", "Left"], ["center", "Centre"], ["right", "Right"]]))
+        + row("Highlight words", `<span class="ed-inline-ctl">${toggle("cs.hl", "Highlight the spoken word")}${st.highlight ? color("cs.hlc") : ""}</span>`, "Colours the word being said (needs timed words from auto-captions)"));
+  }
+  const r3 = (v) => Math.round((+v || 0) * 1000) / 1000;
+
+  function setCtl(el, v) {
+    if (el.classList.contains("toggle")) el.setAttribute("aria-checked", String(!!v));
+    else if (el.classList.contains("seg")) $$(".seg-btn", el).forEach(b => b.classList.toggle("on", b.dataset.v === String(v)));
+    else if (el.type === "color") { if (/^#[0-9a-f]{6}$/i.test(v)) el.value = v; }
+    else if (el.type === "number") { el.value = typeof v === "number" ? String(Math.round(v * 1000) / 1000) : v; }
+    else el.value = v;
+  }
+  function refreshInspectorValues() {
+    const box = $("#edInsp"); if (!box) return;
+    for (const el of $$("[data-b]", box)) {
+      if (el === document.activeElement) continue;
+      const b = B[el.dataset.b]; if (!b) continue;
+      try { setCtl(el, b.get()); } catch {}
+    }
+    for (const el of $$("[data-show]", box)) { const b = B[el.dataset.show]; if (b) el.textContent = b.get() + " dB"; }
+    if (SC) SC.paintRangeFills(box);
+  }
+  function wireInspector(box) {
+    for (const el of $$("[data-b]", box)) {
+      const b = B[el.dataset.b]; if (!b) continue;
+      if (el.classList.contains("toggle")) el.addEventListener("click", () => { const v = el.getAttribute("aria-checked") !== "true"; el.setAttribute("aria-checked", String(v)); b.set(v); });
+      else if (el.classList.contains("seg")) el.addEventListener("click", (e) => { const s = e.target.closest(".seg-btn"); if (!s) return; setCtl(el, s.dataset.v); b.set(s.dataset.v); });
+      else if (el.type === "range") {
+        el.addEventListener("input", () => { b.set(el.value, true); if (SC) SC.paintRangeFills(el.parentNode); });
+      } else if (el.type === "color") {
+        let t = 0; el.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => b.set(el.value, true), 40); });
+      } else if (el.tagName === "TEXTAREA") {
+        let t = 0; el.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => b.set(el.value, true), 250); });
+        el.addEventListener("keydown", (e) => e.stopPropagation());
+      } else {
+        el.addEventListener("change", () => b.set(el.value));
+        el.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") el.blur(); if (e.key === "Escape") { setCtl(el, b.get()); el.blur(); } });
+      }
+    }
+    box.addEventListener("click", onInspClick);
+  }
+  async function onInspClick(e) {
+    const t = e.target.closest("button"); if (!t) return;
+    const it = selOne(), ids = [...E.sel];
+    if (t.dataset.layout) { layout(t.dataset.layout); return; }
+    if (t.dataset.mkEdit) { const m = (E.P.markers || []).find(x => x.id === t.dataset.mkEdit); if (m) E.editMarker(m); return; }
+    if (t.dataset.kfAdd && it) { const lt = Math.max(0, Math.min(it.dur, pv.now() - it.start)), g = E.geom(it, lt, "main"); const p = t.dataset.kfAdd; E.apply({ op: "set_keyframe", id: it.id, prop: p, t: lt, value: p === "opacity" ? g.opacity : p === "box" ? g.box : g.crop, ease: ui.kfEase }, "Keyframe"); return; }
+    if (t.dataset.kfGo && it) { pv.seek(it.start + +t.dataset.kfGo); return; }
+    if (t.dataset.kfDel && it) { const [p, kt] = t.dataset.kfDel.split("|"); E.apply({ op: "delete_keyframe", id: it.id, prop: p, t: +kt }, "Delete keyframe"); return; }
+    if (t.dataset.rampDel != null && it) { const ramp = (it.ramp || []).filter((_, i) => i !== +t.dataset.rampDel); upd(it.id, { ramp: ramp.length ? ramp : null }, "Speed ramp"); return; }
+    switch (t.dataset.act) {
+      case "del": if (ids.length) E.apply({ op: "delete_items", ids }); break;
+      case "dup": if (ids.length) E.apply({ op: "duplicate_items", ids }, "Duplicate"); break;
+      case "split": splitAtPlayhead(); break;
+      case "del-marker": if (E.selMarker) { E.apply({ op: "delete_marker", id: E.selMarker }); E.selMarker = null; } break;
+      case "gen-caps": E.generateCaptions(E.items().find(i => E.kind(i) === "video")); break;
+      case "crop": ui.crop = !ui.crop; renderOverlay(); renderInspector(); break;
+      case "crop-reset": if (it) commitGeom(it, "crop", { x: 0, y: 0, w: 1, h: 1 }, Math.max(0, pv.now() - it.start)); break;
+      case "phone-two": if (it) { const r = await E.apply({ op: "phone_layout", id: it.id }, "Phone layout"); if (r && r.ok) setVariant("phone"); } break;
+      case "phone-edit": setVariant("phone"); break;
+      case "phone-reset": if (it) upd(it.id, { variants: { phone: { box: null, crop: null, fit: null } } }, "Reset phone layout"); break;
+      case "ramp-add": if (it) { const lt = Math.max(0, Math.min(it.dur, pv.now() - it.start)); const ramp = (it.ramp || []).concat([{ t: r3(lt), v: r3(E.speedAt(it, lt)), ease: "inout" }]); if (!it.ramp || !it.ramp.length) ramp.unshift({ t: 0, v: it.speed || 1, ease: "linear" }); upd(it.id, { ramp: ramp.sort((a, b) => a.t - b.t) }, "Speed ramp"); } break;
+      case "ramp-slowmid": if (it) { const d = it.dur, s = it.speed || 1; upd(it.id, { ramp: [{ t: 0, v: s, ease: "linear" }, { t: r3(d * 0.35), v: s, ease: "linear" }, { t: r3(d * 0.45), v: 0.3, ease: "inout" }, { t: r3(d * 0.65), v: 0.3, ease: "linear" }, { t: r3(d * 0.75), v: s, ease: "inout" }], interp: it.interp && it.interp !== "none" ? it.interp : "blend" }, "Slow-mo moment"); } break;
+      case "ramp-clear": if (it) upd(it.id, { ramp: null }, "Clear ramp"); break;
+      case "zoom-in": if (it) { const g = E.geom(it, 0, "main"); const c0 = g.crop, c1 = shrink(c0, 0.8); E.apply([{ op: "delete_keyframe", id: it.id, prop: "crop" }, { op: "set_keyframe", id: it.id, prop: "crop", t: 0, value: c0, ease: "linear" }, { op: "set_keyframe", id: it.id, prop: "crop", t: it.dur, value: c1, ease: "inout" }].slice(it.kf && it.kf.crop ? 0 : 1), "Zoom in"); } break;
+      case "zoom-punch": if (it) { const lt = Math.max(0, Math.min(it.dur - 0.3, pv.now() - it.start)); const g = E.geom(it, lt, "main"); E.apply([{ op: "set_keyframe", id: it.id, prop: "crop", t: r3(lt), value: g.crop, ease: "linear" }, { op: "set_keyframe", id: it.id, prop: "crop", t: r3(Math.min(it.dur, lt + 0.25)), value: shrink(g.crop, 0.7), ease: "out" }], "Punch in"); } break;
+      case "cap-add": if (it) E.apply({ op: "add_caption", track: it.__cap, start: r3(E.end(it)), dur: 2.5, text: "" }, "Add caption").then(r => E.whenCreated(r)).then(ids => { if (ids.length) { E.sel = new Set(ids); E.emitSel(); } }); break;
+    }
+  }
+  const shrink = (c, f) => { const w = c.w * f, h = c.h * f; return { x: r4(c.x + (c.w - w) / 2), y: r4(c.y + (c.h - h) / 2), w: r4(w), h: r4(h) }; };
+  E.focusSection = (id, focus) => {
+    const s = $(`.ed-insp [data-sec="${id}"]`); if (!s) return;
+    s.open = true; s.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (focus) { const f = s.querySelector("textarea, input, select"); f && f.focus(); }
+  };
+
+  // ── edit commands ──
+  function splitAtPlayhead() {
+    const T = E.snapFrame(pv.now());
+    let targets = selItems().filter(i => T > i.start + 0.02 && T < E.end(i) - 0.02);
+    if (!targets.length) targets = [...E.items(), ...E.tracks().filter(t => t.kind === "captions").flatMap(t => t.items || [])].filter(i => { const tr = E.track(i.__cap || i.track); return tr && !tr.locked && T > i.start + 0.02 && T < E.end(i) - 0.02; });
+    if (!targets.length) { E.toast("Split", "Nothing under the playhead to split."); return; }
+    E.apply(targets.map(i => ({ op: "split_item", id: i.id, t: T })), "Split");
+  }
+  function nudge(frames) {
+    const ids = [...E.sel]; if (!ids.length) return;
+    const dt = frames / E.fps();
+    E.apply(ids.map(id => { const i = E.item(id); return { op: "move_item", id, start: Math.max(0, r4(i.start + dt)) }; }), "Nudge", "nudge:" + ids.join(","));
+  }
+
+  // ── export / share / queue ──
+  function exportChoices() {
+    const c = E.P.canvas;
+    const vids = E.items().filter(i => E.kind(i) === "video");
+    const srcFps = vids.length ? Math.max(...vids.map(i => +i.srcFps || 0)) : 0;
+    const maxFps = Math.round(Math.min(+c.fps || 60, srcFps > 0 ? srcFps : 1e9));
+    const res = [{ v: 0, label: "Canvas (" + c.h + "p)" }];
+    for (const h of [2160, 1440, 1080, 720]) if (h < c.h) res.push({ v: h, label: h + "p" });
+    const fps = [{ v: 0, label: "Source (" + maxFps + ")" }];
+    for (const f of [120, 60, 30]) if (f < maxFps) fps.push({ v: f, label: String(f) });
+    return { res, fps, maxFps };
+  }
+  function openExport() {
+    if (!E.P || E.duration() <= 0) { E.toast("Export", "The project is empty — add a clip first."); return; }
+    const st = (SC && SC.state.settings && SC.state.settings.editorExport) || {};
+    const ch = exportChoices();
+    const lo = E.P.output.loudness || { on: true, lufs: -14 };
+    const sel = {
+      format: ["mp4", "mov", "mkv"].includes(st.format) ? st.format : "mp4", codec: st.codec === "hevc" ? "hevc" : "h264",
+      height: ch.res.some(r => r.v === st.height) ? st.height : 0, fps: ch.fps.some(f => f.v === st.fps) ? st.fps : 0,
+      phone: E.hasPhone() || !!st.phone, mode: (E.P.output.phone || {}).mode || "crop", loud: !!lo.on, path: "",
+    };
+    const seg = (key, items) => `<div class="exp-seg" data-key="${key}">` + items.map(it => `<button class="share-opt${String(it.v) === String(sel[key]) ? " on" : ""}" data-v="${it.v}">${esc(it.label)}</button>`).join("") + `</div>`;
+    const sw = (k, label, tip) => `<label class="track-sw ed-exp-sw" data-k="${k}" title="${esc(tip || "")}"><button class="toggle" role="switch" aria-checked="${!!sel[k]}"></button>${label}</label>`;
+    const ov = modal("Export project", `<div class="confirm-body">${esc(E.P.name || "Project")} · ${E.fmt(E.duration())} · ${E.P.canvas.w}×${E.P.canvas.h}</div>`
+      + `<div class="exp-grid">`
+      + `<span class="exp-lbl">Format</span>` + seg("format", [{ v: "mp4", label: "MP4" }, { v: "mov", label: "MOV" }, { v: "mkv", label: "MKV" }])
+      + `<span class="exp-lbl">Codec</span>` + seg("codec", [{ v: "h264", label: "H.264" }, { v: "hevc", label: "HEVC" }])
+      + `<span class="exp-lbl">Resolution</span>` + seg("height", ch.res)
+      + `<span class="exp-lbl">FPS</span>` + seg("fps", ch.fps)
+      + `</div>`
+      + `<div class="ed-exp-opts">${sw("loud", "Level loudness to " + (lo.lufs || -14) + " LUFS", "Same loudness as YouTube / Spotify")}${sw("phone", "Also make a phone version (9:16)", "A second file for TikTok / Shorts / Reels")}</div>`
+      + `<div class="ed-exp-phone" ${sel.phone ? "" : "hidden"}><span class="exp-lbl">Phone: full-frame clips</span>` + seg("mode", [{ v: "crop", label: "Crop window per clip" }, { v: "blur", label: "Blurred background" }]) + `</div>`
+      + `<div class="ed-exp-path"><span class="exp-lbl">Save to</span><span class="ed-exp-file" id="edExpFile">Videos\\Sparta Clips\\Exports</span><button class="tiny-btn" id="edExpBrowse">Choose…</button></div>`
+      + `<div class="exp-note" id="edExpNote"></div>`,
+      [["Cancel", "", null], ["Export", "primary", () => {
+        if (SC) { SC.state.settings.editorExport = { format: sel.format, codec: sel.codec, height: sel.height, fps: sel.fps, phone: sel.phone }; SC.save(); }
+        const ops = [];
+        if (sel.loud !== !!lo.on) ops.push({ op: "set_project", set: { output: { loudness: { on: sel.loud, lufs: lo.lufs || -14 } } } });
+        if (sel.phone && sel.mode !== ((E.P.output.phone || {}).mode || "crop")) ops.push({ op: "set_project", set: { output: { phone: { mode: sel.mode } } } });
+        const go = () => runExport({ container: sel.format, codec: sel.codec, height: sel.height, fps: sel.fps || ch.maxFps, phone: sel.phone, path: sel.path || undefined });
+        if (ops.length) E.apply(ops, "Export settings").then(go); else go();
+      }]], "export-box ed-export");
+    const note = $("#edExpNote", ov);
+    const refresh = () => {
+      $(".ed-exp-phone", ov).hidden = !sel.phone;
+      note.textContent = (sel.codec === "hevc" ? "HEVC files are about half the size; some older players can't open them. " : "") + (sel.phone ? "The phone version is saved next to it as “… (phone)”." : "");
+    };
+    $$(".exp-seg", ov).forEach(s => s.addEventListener("click", (e) => {
+      const b = e.target.closest(".share-opt"); if (!b) return;
+      const k = s.dataset.key; sel[k] = (k === "height" || k === "fps") ? (b.dataset.v | 0) : b.dataset.v;
+      $$(".share-opt", s).forEach(x => x.classList.toggle("on", x === b));
+      if (k === "format" && sel.path) sel.path = sel.path.replace(/\.[^.\\/]+$/, "." + sel.format), $("#edExpFile", ov).textContent = sel.path;
+      refresh();
+    }));
+    $$(".ed-exp-sw", ov).forEach(l => l.addEventListener("click", (e) => { e.preventDefault(); const k = l.dataset.k; sel[k] = !sel[k]; $(".toggle", l).setAttribute("aria-checked", String(sel[k])); refresh(); }));
+    $("#edExpBrowse", ov).addEventListener("click", () => {
+      if (!E.native) return;
+      const FILTERS = { mp4: "MP4 video (*.mp4)|*.mp4", mov: "QuickTime movie (*.mov)|*.mov", mkv: "Matroska video (*.mkv)|*.mkv" };
+      window.onSaveFilePicked = (p) => { window.onSaveFilePicked = null; if (p) { sel.path = p; $("#edExpFile", ov).textContent = p; } };
+      E.bridge().PickSaveFile((E.P.name || "Project").replace(/[\\/:*?"<>|]+/g, "_") + "." + sel.format, FILTERS[sel.format]);
+    });
+    refresh();
+  }
+  async function runExport(opts) {
+    pv.pause();
+    const j = await E.call("EditorExport", JSON.stringify(opts));
+    if (!j || j.error) { E.toast("Export failed", (j && j.error) || "Could not start the export."); return null; }
+    E.toast("Export queued", "Rendering in the background — see the progress pill and the Queue.");
+    return j;
+  }
+  let _shareJob = null;
+  async function shareToDiscord() {
+    if (!E.P || E.duration() <= 0) { E.toast("Share", "The project is empty — add a clip first."); return; }
+    const h = Math.min(1080, E.P.canvas.h);
+    const j = await runExport({ kind: "share", toLibrary: true, container: "mp4", codec: "h264", height: h, fps: Math.min(60, exportChoices().maxFps) });
+    if (j) { _shareJob = j.id; E.toast("Preparing to share", "Rendering the project first — the Discord share opens when it's ready."); }
+  }
+  let _jobs = [];
+  function onJobs(list) {
+    if (!Array.isArray(list)) return;
+    const prev = new Map(_jobs.map(j => [j.id, j.state]));
+    _jobs = list;
+    const active = list.filter(j => j.state === "running" || j.state === "queued").length;
+    const n = $("#edQueueN"); if (n) { n.hidden = !active; n.textContent = active; }
+    for (const j of list) {
+      const was = prev.get(j.id);
+      if (j.state === "done" && was && was !== "done") {
+        if (j.id === _shareJob) { _shareJob = null; openShareFor(j.outputs[0]); }
+        else E.toast("Export finished", (j.outputs || []).map(E.fileName).join(" + "));
+      }
+      if (j.state === "failed" && was && was !== "failed") E.toast("Export failed", j.error || "See the log.");
+    }
+    if (_queueEl) renderQueue();
+  }
+  function openShareFor(path) {
+    if (!path || !SC) return;
+    const name = E.fileName(path);
+    SC.requestClips();
+    let tries = 0;
+    const wait = () => { if (SC.clip(name)) { SC.openSharePopup(name); return; } if (++tries < 40) setTimeout(wait, 250); else E.toast("Share", "The video is in the gallery under Edited — share it from there."); };
+    setTimeout(wait, 200);
+  }
+  let _queueEl = null;
+  function toggleQueue(anchor) {
+    if (_queueEl) { closeQueue(); return; }
+    _queueEl = document.createElement("div"); _queueEl.className = "ed-queue";
+    document.body.appendChild(_queueEl);
+    const r = anchor.getBoundingClientRect();
+    _queueEl.style.top = (r.bottom + 6) + "px"; _queueEl.style.right = Math.max(8, innerWidth - r.right) + "px";
+    renderQueue();
+    E.call("EditorJobList").then(l => l && onJobs(l));
+    setTimeout(() => document.addEventListener("pointerdown", qOutside, true), 0);
+  }
+  function qOutside(e) { if (_queueEl && !_queueEl.contains(e.target) && !e.target.closest("#edQueueBtn")) closeQueue(); }
+  function closeQueue() { if (_queueEl) { _queueEl.remove(); _queueEl = null; document.removeEventListener("pointerdown", qOutside, true); } }
+  function renderQueue() {
+    if (!_queueEl) return;
+    const list = _jobs.slice().reverse();
+    _queueEl.innerHTML = `<div class="ed-q-h"><b>Render queue</b>${list.some(j => j.state === "done" || j.state === "failed" || j.state === "cancelled") ? `<button class="ed-mini" data-q="clear">Clear finished</button>` : ""}</div>`
+      + (list.length ? list.map(j => `<div class="ed-q-row ${j.state}"><div class="ed-q-top"><span class="ed-q-l">${esc(j.label)}</span><span class="ed-q-s">${({ queued: "Waiting", running: Math.floor((j.progress || 0) * 100) + "%", done: "Done", failed: "Failed", cancelled: "Cancelled" })[j.state] || j.state}</span></div>`
+        + (j.state === "running" ? `<div class="ed-q-bar"><div style="width:${((j.progress || 0) * 100).toFixed(1)}%"></div></div>` : "")
+        + `<div class="ed-q-sub">${esc((j.outputs && j.outputs.length ? j.outputs : [j.opts && j.opts.path].filter(Boolean)).map(E.fileName).join(" + "))}${j.encoder ? " · " + esc(j.encoder) : ""}${j.error ? " · " + esc(j.error) : ""}</div>`
+        + `<div class="ed-q-act">${j.state === "running" || j.state === "queued" ? `<button class="ed-mini" data-q="cancel" data-id="${j.id}">Cancel</button>` : ""}${j.state === "done" && j.outputs && j.outputs[0] ? `<button class="ed-mini" data-q="show" data-p="${esc(j.outputs[0])}">Show in folder</button>` : ""}</div></div>`).join("")
+        : `<div class="ed-bin-empty">No exports yet. Export adds a job here; you can keep editing while it renders.</div>`);
+    $$("[data-q]", _queueEl).forEach(b => b.addEventListener("click", () => {
+      const q = b.dataset.q;
+      if (q === "clear") E.call("EditorClearJobs");
+      if (q === "cancel") E.call("EditorCancelJob", b.dataset.id);
+      if (q === "show") E.bridge() && E.bridge().RevealFile(b.dataset.p);
+    }));
+  }
+
+  // ── control API (remote commands from Claude) ──
+  async function onRemote(cmd) {
+    if (!cmd) return;
+    try {
+      switch (cmd.cmd) {
+        case "show": if (SC && SC.view !== "editor") SC.showView("editor"); break;
+        case "seek": if (SC && SC.view !== "editor") SC.showView("editor"); pv.seek(+cmd.t || 0); tl.reveal(E.t); break;
+        case "play": if (SC && SC.view !== "editor") SC.showView("editor"); pv.play(); break;
+        case "pause": pv.pause(); break;
+        case "snapshot": {
+          const r = await pv.snapshot(+cmd.t || 0, +cmd.width || 1280, cmd.variant || "main");
+          E.native && E.bridge().EditorRemoteReply(cmd.reqId, JSON.stringify(r));
+          break;
+        }
+        case "previewRendered": if (cmd.path && E.native) { const u = await E.call("EditorMediaUrl", cmd.path); onPreviewRendered(u, +cmd.t0, +cmd.t1); } break;
+      }
+    } catch (e) { console.error(e); if (cmd.reqId && E.native) E.bridge().EditorRemoteReply(cmd.reqId, JSON.stringify({ error: String(e) })); }
+  }
+
+  // ── settings: "Allow Claude to control the editor" ──
+  async function wireSettings() {
+    const tg = $("#toggleEditorControl"), cfg = $("#ctlConfigBtn"), hint = $("#ctlHint");
+    if (!tg || tg._wired) return; tg._wired = true;
+    const base = hint ? hint.textContent : "";
+    const paint = (info) => {
+      const on = !!(info && info.enabled);
+      tg.setAttribute("aria-checked", String(on)); if (cfg) cfg.hidden = !on;
+      if (hint) hint.textContent = on && info.url ? "On — Claude Code can connect at " + info.url + " with the token in control.json (Show setup file). Turn off to stop it." : base;
+    };
+    paint(E.native ? await E.call("EditorControlInfo") : null);
+    tg.addEventListener("click", async () => { const on = tg.getAttribute("aria-checked") !== "true"; const info = await E.call("SetEditorControl", on ? "true" : "false"); paint(info); if (on && info && info.enabled) E.toast("Claude control on", "Listening on " + info.url + " (this PC only)."); });
+    if (cfg) cfg.addEventListener("click", () => E.call("EditorOpenControlConfig"));
+  }
+
+  // ── keyboard ──
+  function shortcutsHtml() {
+    const k = [["Space", "Play / pause"], ["J / K / L", "Back 1 s · pause · play"], ["← / →", "One frame (Shift = 1 s)"], ["↑ / ↓", "Previous / next edit point"], ["Home / End", "Start / end"], ["S or Ctrl+B", "Split at the playhead"], ["Delete", "Delete the selection"], ["Ctrl+D", "Duplicate"], ["Ctrl+Z / Ctrl+Y", "Undo / redo"], ["Ctrl+A", "Select all"], ["Ctrl+← / →", "Nudge one frame (Shift = 10)"], ["V / C", "Select / razor tool"], ["N", "Snapping on / off (Alt = off while dragging)"], ["M", "Marker at the playhead"], ["T", "Add text"], ["Shift+K", "Keyframe the position"], ["P", "Main / phone preview"], ["Ctrl+wheel, Ctrl + / -", "Zoom the timeline"], ["Shift+Z", "Fit the project"], ["Ctrl+E", "Export"], ["Esc", "Clear the selection / stop cropping"]];
+    return `<div class="ed-keys">` + k.map(([a, b]) => `<kbd>${esc(a)}</kbd><span>${esc(b)}</span>`).join("") + `</div>`;
+  }
+  function showShortcuts() { modal("Keyboard shortcuts", shortcutsHtml(), [["Close", "primary", null]]); }
+  function onKey(e) {
+    if (!visible) {
+      // "E" from the gallery opens the editor
+      if (SC && (SC.view === "gallery" || SC.view === "clips") && !document.querySelector("#clipPage:not([hidden])") &&(e.key === "e" || e.key === "E") && !e.ctrlKey && !e.altKey && !e.metaKey && !isTyping(e)) { e.preventDefault(); SC.showView("editor"); }
+      return;
+    }
+    if (isTyping(e) || document.querySelector(".confirm-ov")) return;
+    const k = e.key, ctrl = e.ctrlKey || e.metaKey, shift = e.shiftKey;
+    let handled = true;
+    if (ctrl && (k === "z" || k === "Z")) { shift ? E.redo() : E.undo(); }
+    else if (ctrl && (k === "y" || k === "Y")) E.redo();
+    else if (ctrl && (k === "d" || k === "D")) { if (E.sel.size) E.apply({ op: "duplicate_items", ids: [...E.sel] }, "Duplicate"); }
+    else if (ctrl && (k === "a" || k === "A")) { E.sel = new Set(E.items().filter(i => { const t = E.track(i.track); return t && !t.locked; }).map(i => i.id)); E.emitSel(); }
+    else if (ctrl && (k === "b" || k === "B")) splitAtPlayhead();
+    else if (ctrl && (k === "e" || k === "E")) openExport();
+    else if (ctrl && (k === "=" || k === "+")) tl.zoomBy(1.5);
+    else if (ctrl && k === "-") tl.zoomBy(1 / 1.5);
+    else if (ctrl && k === "ArrowLeft") nudge(shift ? -10 : -1);
+    else if (ctrl && k === "ArrowRight") nudge(shift ? 10 : 1);
+    else if (ctrl) handled = false;
+    else if (k === " ") pv.toggle();
+    else if (k === "k" || k === "K") { if (shift) { const it = selOne(); it && E.addKeyframeAt(it); } else pv.pause(); }
+    else if (k === "l" || k === "L") pv.play();
+    else if (k === "j" || k === "J") { pv.pause(); pv.seek(Math.max(0, pv.now() - 1)); tl.reveal(E.t); }
+    else if (k === "ArrowLeft") transport("prev", shift);
+    else if (k === "ArrowRight") transport("next", shift);
+    else if (k === "ArrowUp" || k === "ArrowDown") { const pts = editPoints(), T = pv.now(); const t = k === "ArrowUp" ? [...pts].reverse().find(p => p < T - 1e-3) : pts.find(p => p > T + 1e-3); if (t != null) { pv.pause(); pv.seek(t); tl.reveal(t); } }
+    else if (k === "Home") transport("start");
+    else if (k === "End") transport("end");
+    else if (k === "s" || k === "S") splitAtPlayhead();
+    else if (k === "Delete" || k === "Backspace") { if (E.sel.size) E.apply({ op: "delete_items", ids: [...E.sel] }); else if (E.selMarker) { E.apply({ op: "delete_marker", id: E.selMarker }); E.selMarker = null; } }
+    else if (k === "Escape") { if (ui.crop) { ui.crop = false; renderInspector(); renderOverlay(); } else { E.sel.clear(); E.selMarker = null; E.emitSel(); } closeMenu(); }
+    else if (k === "v" || k === "V") tl.setTool("select");
+    else if (k === "c" || k === "C") tl.setTool("razor");
+    else if (k === "n" || k === "N") tl.setSnap(!tl.snap);
+    else if (k === "m" || k === "M") E.apply({ op: "add_marker", t: E.snapFrame(pv.now()) }, "Add marker");
+    else if (k === "t" || k === "T") E.addText();
+    else if ((k === "z" || k === "Z") && shift) tl.fit(true);
+    else if (k === "p" || k === "P") setVariant(E.variant === "phone" ? "main" : "phone");
+    else if (k === "?") showShortcuts();
+    else handled = false;
+    if (handled) { e.preventDefault(); e.stopPropagation(); }
+  }
+  function isTyping(e) { const t = e.target; return t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable); }
+  document.addEventListener("keydown", onKey, true);
+
+  // ── public ──
+  window.SCEditor = {
+    show() { visible = true; start().then(() => { fitStage(); tl.invalidate(); pv.invalidate(); renderBin(); wireSettings(); }); },
+    hide() { visible = false; pv.pause(); closeMenu(); closeQueue(); },
+    async openClip(name, info, vidIn, vidOut) {
+      await start();
+      if (E.items().length) { await E.call("EditorNewProject", E.P.canvas.preset || "21:9", (SC && SC.parseClip(name).game) || ""); }
+      const ops = [];
+      const inf = SC && SC.info(name);
+      if (inf && inf.width && inf.height) {
+        const a = inf.width / inf.height, best = [["21:9", 21 / 9], ["16:9", 16 / 9], ["4:3", 4 / 3], ["9:16", 9 / 16], ["1:1", 1]].sort((x, y) => Math.abs(x[1] - a) - Math.abs(y[1] - a))[0][0];
+        ops.push({ op: "set_canvas", preset: best, h: best === E.P.canvas.preset ? E.P.canvas.h : undefined });
+        if (inf.fps) ops.push({ op: "set_canvas", set: { fps: Math.round(inf.fps) } });
+      }
+      const item = { type: "video", clip: name, track: (firstTrack("video") || {}).id || "v1", start: 0, in: vidIn || 0 };
+      if (vidOut > vidIn) item.dur = vidOut - vidIn;
+      ops.push({ op: "add_item", item });
+      if (!E.P.name || /^Project/.test(E.P.name)) ops.push({ op: "set_project", set: { name: (SC && SC.parseClip(name).game) || "Project" } });
+      const r = await E.applyMedia(ops, "Add clip");
+      await afterAdd(r);
+      setTimeout(() => tl.fit(true), 50);
+    },
+    get ready() { return mounted && !!E.P; },
+  };
+  // Settings toggle wiring once the page is up (the settings view exists from the start)
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wireSettings); else setTimeout(wireSettings, 0);
+  // browser preview (no app): open the editor directly
+  if (!E.native && /[?&]editor\b/.test(location.search)) setTimeout(() => SC && SC.showView("editor"), 50);
+})();

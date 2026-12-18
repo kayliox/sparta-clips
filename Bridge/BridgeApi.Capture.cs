@@ -400,7 +400,8 @@ namespace SpartaClips
         }
         public void CancelJob()
         {
-            var cts = _activeJob; if (cts == null) return;
+            var cts = _activeJob;
+            if (cts == null) { if (EditorJobs.CancelRunning()) DiagLog.Line("EDITOR", "export cancelled by user"); return; }   // the pill shows an editor export
             try { cts.Cancel(); DiagLog.Line("CLIP", "job cancelled by user"); } catch { }
         }
         private void JobDone(string? outName, int count = 1) =>

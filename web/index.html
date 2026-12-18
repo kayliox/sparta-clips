@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sparta Clips</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="editor.css">
 </head>
 <body data-theme="spartan">
   <!-- ===== Opening splash — its ONLY load-bearing job is the first-paint handshake postMessage ===== -->
@@ -54,6 +55,7 @@
     <div class="tb-brand"><span class="tb-omega" id="tbOmega" title="Sparta Clips">Ω</span></div>
     <nav class="tb-nav">
       <button class="nav-tab active" data-view="gallery" aria-selected="true">Clips</button>
+      <button class="nav-tab" data-view="editor" aria-selected="false" title="Editor: combine clips, text, music, transitions">Editor</button>
       <button class="nav-tab" data-view="settings" aria-selected="false">Settings</button>
     </nav>
     <div class="tb-spacer"></div>
@@ -116,6 +118,9 @@
     <main class="stage" id="stage">
       <!-- Gallery view (home) — the grid is built entirely by renderGallery() into #galleryHost. -->
       <section class="view" id="view-gallery"><div id="galleryHost"></div></section>
+
+      <!-- Editor view (multi-clip editor) — built entirely by web/editor.js into #editorHost. -->
+      <section class="view" id="view-editor" hidden><div id="editorHost" class="ed-host"></div></section>
 
       <!-- Settings view — the lifted Game Capture pane (only capture settings) + app-shell controls. -->
       <section class="view" id="view-settings" hidden>
@@ -346,6 +351,13 @@
                 <button class="action-btn" id="checkUpdatesBtn">Check for updates</button>
               </div>
               <div class="setting-row">
+                <div class="label"><strong>Allow Claude to control the editor</strong><span id="ctlHint">Lets Claude (Claude Code, over MCP) edit and export your editor projects while you watch. Local only (127.0.0.1) with a private token. Off by default.</span></div>
+                <div class="hotkey-ctrls">
+                  <button class="tiny-btn" id="ctlConfigBtn" title="Show control.json (the address + token to give Claude Code)" hidden>Show setup file</button>
+                  <button class="toggle" id="toggleEditorControl" role="switch" aria-checked="false" aria-label="Allow Claude to control the editor"></button>
+                </div>
+              </div>
+              <div class="setting-row">
                 <div class="label"><strong>Diagnostics</strong><span>Open the folder with Sparta Clips' logs — handy when reporting a bug.</span></div>
                 <button class="action-btn" id="openLogsBtn">Open logs</button>
               </div>
@@ -470,6 +482,7 @@
                 <div class="clip-more-menu" id="clipMoreMenu" hidden>
                   <button id="clipAddSeg" title="Save the current selection as a segment; Create exports every saved segment">＋ Add segment</button>
                   <button id="clipFillBtn" title="Fill or fit the video in its box"><span id="clipFillLabel">Fill player</span></button>
+                  <button id="clipEditorBtn" title="Start an editor project with this clip (or the selected part)">Open in editor</button>
                   <button id="clipOpenBtn" title="Reveal this clip in Explorer">Open folder</button>
                   <button id="clipDeleteBtn" class="danger" title="Delete this clip">Delete clip</button>
                 </div>
@@ -502,5 +515,9 @@
   <div class="toast-wrap" id="toastWrap" role="status" aria-live="polite" aria-atomic="false"></div>
 
   <script src="app.js"></script>
+  <script src="editor-core.js"></script>
+  <script src="editor-preview.js"></script>
+  <script src="editor-timeline.js"></script>
+  <script src="editor.js"></script>
 </body>
 </html>

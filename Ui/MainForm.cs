@@ -144,6 +144,7 @@ namespace SpartaClips
                     "clipthumb.local", ClipFfmpeg.ThumbDir, CoreWebView2HostResourceAccessKind.Allow); } catch { }
                 try { _webView.CoreWebView2.SetVirtualHostNameToFolderMapping(   // H.264 previews for non-native HEVC clips
                     "clipproxy.local", ClipProxy.Dir, CoreWebView2HostResourceAccessKind.Allow); } catch { }
+                try { InitEditorMedia(_webView.CoreWebView2); } catch { }   // editor: photos / music / outside files (MainForm.EditorMedia.cs)
 
                 // No-store on our own assets so a deploy is picked up without a stale disk-cache hit (still zero-build).
                 string webRootFull = Path.GetFullPath(webRoot);
