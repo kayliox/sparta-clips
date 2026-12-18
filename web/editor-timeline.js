@@ -29,7 +29,7 @@
     host.innerHTML = `<div class="ed-tl-heads"><div class="ed-tl-corner"><div class="ed-tl-tools">`
       + `<button class="ed-ico-btn on" data-tool="select" title="Select / move (V)">${ICO.cursor}</button>`
       + `<button class="ed-ico-btn" data-tool="razor" title="Razor: click to split (C)">${ICO.razor}</button>`
-      + `<button class="ed-ico-btn on" data-snap title="Magnetic snapping (N) — hold Alt to drag freely">${ICO.magnet}</button>`
+      + `<button class="ed-ico-btn on" data-snap title="Magnetic snapping (N). Hold Alt to drag freely">${ICO.magnet}</button>`
       + `</div><div class="ed-tl-zoom"><button class="ed-ico-btn" data-fit title="Fit the whole project (Shift+Z)">${ICO.fit}</button>`
       + `<input type="range" class="ed-zoom" min="0" max="1000" step="1" title="Zoom (Ctrl+wheel, Ctrl + / -)"></div></div>`
       + `<div class="ed-tl-headlist"><div class="ed-tl-headinner"></div></div>`
@@ -391,9 +391,9 @@
     if (tl.hoverKey !== key) { tl.hoverKey = key; tl.hover = h; tl.invalidate(); }
     tl.hoverX = tl.tool === "razor" ? x : null;
     if (tl.tool === "razor") tl.invalidate();
-    if (h.kind === "marker") showTip(x, y, (h.m.label || "Marker") + "  ·  " + E.fmt(h.m.t, true) + "  —  double-click to rename");
+    if (h.kind === "marker") showTip(x, y, (h.m.label || "Marker") + "  ·  " + E.fmt(h.m.t, true) + "  ·  double-click to rename");
     else if (h.kind === "fade") showTip(x, y, "Drag to fade " + (h.side === "in" ? "in" : "out"));
-    else if (h.kind === "kf") showTip(x, y, h.prop + " keyframe · " + (h.k.ease || "linear") + " — drag to move");
+    else if (h.kind === "kf") showTip(x, y, h.prop + " keyframe · " + (h.k.ease || "linear") + " · drag to move");
     else if (h.kind === "trans") showTip(x, y, h.it.trans.type + " · " + h.it.trans.dur.toFixed(2) + " s");
     else if (h.kind === "trim") showTip(x, y, h.edge === "start" ? "Trim start" : "Trim end");
     else hideTip();

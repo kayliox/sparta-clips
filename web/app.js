@@ -275,11 +275,11 @@
       + `<div class="ob-logo">Ω</div>`
       + `<div class="confirm-title">Welcome to Sparta Clips</div>`
       + `<div class="ob-steps">`
-      +   `<div class="ob-step">${kbd(recHk())}<div><b>Record</b><span>Start &amp; stop a full recording from anywhere — even inside a fullscreen game.</span></div></div>`
-      +   `<div class="ob-step">${kbd(repHk())}<div><b>Save replay</b><span>Instant replay runs in the background — press this to keep the last few seconds after a moment happens.</span></div></div>`
+      +   `<div class="ob-step">${kbd(recHk())}<div><b>Record</b><span>Start &amp; stop a full recording from anywhere, even inside a fullscreen game.</span></div></div>`
+      +   `<div class="ob-step">${kbd(repHk())}<div><b>Save replay</b><span>Instant replay runs in the background. Press this to keep the last few seconds after a moment happens.</span></div></div>`
       +   `<div class="ob-step"><span class="ob-kbd">Ctrl + K</span><div><b>Quick actions</b><span>Open the command palette to jump to any clip or action.</span></div></div>`
       + `</div>`
-      + `<p class="ob-foot">Sparta Clips lives in your system tray — closing this window won't stop recording. Tune everything in <b>Settings</b>.</p>`
+      + `<p class="ob-foot">Sparta Clips lives in your system tray, so closing this window won't stop recording. Tune everything in <b>Settings</b>.</p>`
       + `<div class="confirm-actions"><button class="gal-btn primary" data-act="ok">Get started</button></div></div>`;
     document.body.appendChild(ov);
     const close = () => { ov.remove(); document.removeEventListener("keydown", onKey, true); state.settings.seenOnboarding = true; save(); };
@@ -292,7 +292,7 @@
     const el = $("#hevcScanState"); if (!el) return;
     el.classList.toggle("ok", _hevcNative === true);
     el.classList.toggle("warn", _hevcNative === false);
-    el.textContent = _hevcNative == null ? "Not checked yet." : (_hevcNative ? "✓ Hardware HEVC detected — HEVC clips preview natively." : "✗ No system HEVC codec — HEVC clips convert to H.264 first.");
+    el.textContent = _hevcNative == null ? "Not checked yet." : (_hevcNative ? "✓ Hardware HEVC detected: HEVC clips preview natively." : "✗ No system HEVC codec: HEVC clips convert to H.264 first.");
   }
   function updateHevcRescanRow() {
     const row = $("#hevcRescanRow"); if (row) row.hidden = state.settings.captureEncoder !== "h265";
@@ -301,14 +301,14 @@
   async function rescanHevc() {
     const ok = await infoConfirm({
       title: "Re-scan HEVC support",
-      body: "This re-checks whether <b>Windows can decode H.265 / HEVC inside the app</b>.<br><br>Native in-app HEVC preview needs Microsoft's <b>HEVC Video Extensions</b> (Microsoft Store). If you've <b>just installed it</b>, re-scan so Sparta Clips previews HEVC clips <b>natively</b> — otherwise it falls back to a one-time <b>H.264 conversion</b> per clip. Recording and export are unaffected either way.",
+      body: "This re-checks whether <b>Windows can decode H.265 / HEVC inside the app</b>.<br><br>Native in-app HEVC preview needs Microsoft's <b>HEVC Video Extensions</b> (Microsoft Store). If you've <b>just installed it</b>, re-scan so Sparta Clips previews HEVC clips <b>natively</b>. Otherwise it falls back to a one-time <b>H.264 conversion</b> per clip. Recording and export are unaffected either way.",
       okLabel: "Re-scan now"
     });
     if (!ok) return;
     showToast("HEVC support", "Re-scanning…");
     const native = await detectHevcNative();
     updateHevcScanState();
-    showToast("HEVC support", native ? "Hardware HEVC detected — HEVC clips now preview natively." : "No system HEVC codec found. Install 'HEVC Video Extensions' from the Microsoft Store, then re-scan.");
+    showToast("HEVC support", native ? "Hardware HEVC detected: HEVC clips now preview natively." : "No system HEVC codec found. Install 'HEVC Video Extensions' from the Microsoft Store, then re-scan.");
   }
 
   // ---------- Lightweight poller registry (only the record-elapsed timer uses it) ----------
@@ -355,7 +355,7 @@
     catch { return null; }
     if (!parsed) return null;
     try { return normalize(parsed); }
-    catch (e) { console.error("normalize() failed — running on the raw saved state", e); return parsed; }
+    catch (e) { console.error("normalize() failed, running on the raw saved state", e); return parsed; }
   }
   const lsState = load();
   let state = lsState || seed();
@@ -522,7 +522,7 @@
       clipsNative.setCaptureSource(mode, src.hwnd);
       syncUi();
       const what = mode === "window" ? "Window · " + (title || "") : mode === "display" ? "Desktop" : "Automatic";
-      showToast("Capture source", what + (_recording ? " — takes effect on the next recording." : ""));
+      showToast("Capture source", what + (_recording ? ". Takes effect on the next recording." : ""));
       setTimeout(pollCaptureTarget, 400);   // refresh the gallery status right after the re-arm picks the new source
     }
     function close() { if (pop) pop.hidden = true; if (grid) grid.innerHTML = ""; }   // drop the decoded data-URI thumbs (megabytes) with the popover
@@ -595,8 +595,8 @@
     if (st) st.disabled = _recording || waiting;
     if (pa) { pa.disabled = !_recording; pa.classList.toggle("paused", _recording && _recPaused); const l = pa.querySelector(".cap-pause-lbl"); if (l) l.textContent = _recPaused ? "Resume" : "Pause"; }
     if (sp) { sp.disabled = !_recording && !waiting; const l = sp.querySelector("span"); if (l) l.textContent = waiting ? "Cancel" : "Stop"; }
-    if (hint) hint.textContent = waiting ? "Waiting for " + _waitingApp + " to open — recording starts automatically."
-      : !_recording ? "Record the selected source right now." : _recPaused ? "Paused — Resume to keep recording, Stop to save." : "Recording — Stop saves it to your clips.";
+    if (hint) hint.textContent = waiting ? "Waiting for " + _waitingApp + " to open. Recording starts automatically."
+      : !_recording ? "Record the selected source right now." : _recPaused ? "Paused. Resume to keep recording, Stop to save." : "Recording. Stop saves it to your clips.";
   }
   // Start = record now, or (pinned app closed) wait for it — C# decides and reports via the "state" event (toasts there).
   function startManualCapture() { if (!_recording && !_waitingApp) clipsNative.startManualCapture(curGameTitle()); }
@@ -618,7 +618,7 @@
     const sel = $("#capEncoder"); if (!sel) return;
     const hw = _hwAv1 === true;
     const hwOpt = sel.querySelector('option[value="av1_hw"]');
-    if (hwOpt) { hwOpt.disabled = !hw; hwOpt.textContent = hw ? "AV1 — hardware (smallest, fast)" : "AV1 — hardware (needs RTX 40 / Arc / RX 7000)"; }
+    if (hwOpt) { hwOpt.disabled = !hw; hwOpt.textContent = hw ? "AV1 hardware (smallest, fast)" : "AV1 hardware (needs RTX 40 / Arc / RX 7000)"; }
     if (!hw && state.settings.captureEncoder === "av1_hw") {
       state.settings.captureEncoder = "av1_sw"; save(); pushCaptureSettings();
       if (sel) sel.value = "av1_sw";
@@ -671,24 +671,24 @@
   let _capTarget = null, _capTargetBusy = false;
   function captureTargetHtml() {
     const t = _capTarget;
-    if (!t || t.state === "idle") return `<span class="gal-target-dot off"></span><span class="gal-target-txt" title="Instant replay is off — click to choose what it records">Replay off</span>`;
+    if (!t || t.state === "idle") return `<span class="gal-target-dot off"></span><span class="gal-target-txt" title="Instant replay is off. Click to choose what it records">Replay off</span>`;
     let verb = t.state === "recording" ? "Recording" : "Capturing";
     let what, tip;
     if (t.kind === "dual") { what = "<b>both screens</b>"; tip = "Dual-screen capture"; }
     else if (t.kind === "display") { what = "<b>the full screen</b>"; tip = "Display capture (primary monitor)"; }
-    else if (t.gone) { what = "<b>a closed window</b>"; tip = "The captured window was closed — the capture picks a new one at the next segment"; }
+    else if (t.gone) { what = "<b>a closed window</b>"; tip = "The captured window was closed. The capture picks a new one at the next segment"; }
     else {
       // App name only — the full window title (e.g. a VS Code workspace path) lives in the tooltip; it never fit the bar.
       const app = t.app || t.title || "a window", title = (t.title && t.title !== app) ? t.title : "";
       what = `<b>${esc(app)}</b>`;
-      tip = app + (title ? " — " + title : "");
+      tip = app + (title ? ": " + title : "");
     }
-    if (t.pinned) { what = "📌 " + what; tip = "Pinned: " + tip + " — instant replay records only this window. Click to change."; }
+    if (t.pinned) { what = "📌 " + what; tip = "Pinned: " + tip + ". Instant replay records only this window. Click to change."; }
     else if (t.pinWaiting && t.state !== "recording") { verb = "Waiting for"; what = `📌 <b>${esc(t.pinApp)}</b>`; tip = `Pinned ${t.pinApp} isn't open. Instant replay records nothing until it opens, then starts by itself. Click to change.`; }
     else tip += " · click to pin a specific window";
     const warn = t.elsewhere || t.gone;
     const note = t.elsewhere ? `<span class="gal-target-warn"> · switching…</span>` : "";
-    if (t.elsewhere) tip += " — you focused " + (t.focusApp || "another window") + "; instant replay switches to it after ~2 s";
+    if (t.elsewhere) tip += ". You focused " + (t.focusApp || "another window") + ", instant replay switches to it after ~2 s";
     return `<span class="gal-target-dot${t.state === "recording" ? " rec" : ""}${warn ? " warn" : ""}"></span><span class="gal-target-txt" title="${esc(tip)}">${verb} ${what}${note}</span>`;
   }
   async function pollCaptureTarget() {
@@ -744,7 +744,7 @@
   function hkVkName(vk) {
     if (HK_VK_FRIENDLY[vk]) return HK_VK_FRIENDLY[vk];
     for (const k in HK_CODE_VK) if (HK_CODE_VK[k] === vk) return k.startsWith("Key") ? k.slice(3) : k.startsWith("Digit") ? k.slice(5) : k.startsWith("Numpad") ? "Num" + k.slice(6) : k;
-    return "—";
+    return "?";
   }
   function hkLabel(hk) { if (!hk) return "Click to set"; if (!hk.vk) return "Off"; const p = []; if (hk.ctrl) p.push("Ctrl"); if (hk.alt) p.push("Alt"); if (hk.shift) p.push("Shift"); if (hk.win) p.push("Win"); p.push(hkVkName(hk.vk)); return p.join(" + "); }
   const HK_DEFAULTS = { recHotkey: { ctrl: true, alt: true, vk: 0x78 }, repHotkey: { ctrl: true, alt: true, vk: 0x79 }, markHotkey: { ctrl: true, alt: true, vk: 0x77 }, pauseHotkey: { ctrl: true, alt: true, vk: 0x7A } };
@@ -772,9 +772,9 @@
     // Manual-capture buttons (source popover) + the title-bar timer: every tooltip names its live hotkey.
     const hk = (h) => (h && h.vk) ? "Hotkey: " + hkLabel(h) : "No hotkey set (Settings → Capture)";
     const st = $("#srcCapStart"); if (st) st.title = "Start recording the selected source\n" + hk(rec);
-    const pa = $("#srcCapPause"); if (pa) pa.title = "Pause / resume — the paused part is left out of the clip\n" + hk(pauseHk());
+    const pa = $("#srcCapPause"); if (pa) pa.title = "Pause / resume (the paused part is left out of the clip)\n" + hk(pauseHk());
     const sp = $("#srcCapStop"); if (sp) sp.title = "Stop and save the recording\n" + hk(rec);
-    const tt = $("#tbRecTimer"); if (tt) tt.title = "Manual capture — click for Pause / Stop\nStart / stop: " + ((rec && rec.vk) ? hkLabel(rec) : "no hotkey") + "\nPause / resume: " + (pauseHk().vk ? hkLabel(pauseHk()) : "no hotkey");
+    const tt = $("#tbRecTimer"); if (tt) tt.title = "Manual capture: click for Pause / Stop\nStart / stop: " + ((rec && rec.vk) ? hkLabel(rec) : "no hotkey") + "\nPause / resume: " + (pauseHk().vk ? hkLabel(pauseHk()) : "no hotkey");
   }
   function bindHotkeyButton(btnId, key) {
     const btn = $(btnId); if (!btn) return;
@@ -789,13 +789,13 @@
         if (e.key === "Escape") { end(prev); return; }
         if (["Control", "Alt", "Shift", "Meta", "OS"].includes(e.key)) return;
         const vk = HK_CODE_VK[e.code];
-        if (!vk) { btn.textContent = e.code === "NumpadEnter" ? "Numpad Enter can't be told apart from Enter — pick another key" : "That key can't be a hotkey — try another"; return; }
+        if (!vk) { btn.textContent = e.code === "NumpadEnter" ? "Numpad Enter can't be told apart from Enter. Pick another key" : "That key can't be a hotkey. Try another"; return; }
         const hasMod = e.ctrlKey || e.altKey || e.shiftKey || e.metaKey;
-        if (!hasMod && !HK_NO_MOD_OK.has(vk)) { btn.textContent = "Add Ctrl / Alt / Shift — or use an F-key or numpad key"; return; }
+        if (!hasMod && !HK_NO_MOD_OK.has(vk)) { btn.textContent = "Add Ctrl / Alt / Shift, or use an F-key or numpad key"; return; }
         const hk = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, win: e.metaKey, vk };
         state.settings[key] = hk; save(); end(hkLabel(hk));
         const r = pushClipHotkeys();
-        if (r && r.then) r.then(res => { if (res === "failed") showToast("Hotkeys unavailable", "Couldn't register global hotkeys — try running Sparta Clips as administrator."); else if (res === "ok") showToast("Hotkey set", hkLabel(hk)); });
+        if (r && r.then) r.then(res => { if (res === "failed") showToast("Hotkeys unavailable", "Couldn't register global hotkeys. Try running Sparta Clips as administrator."); else if (res === "ok") showToast("Hotkey set", hkLabel(hk)); });
       };
       document.addEventListener("keydown", onKey, true);
       btn.addEventListener("blur", () => { if (btn._listening && btn._hkSession === session) end(prev); }, { once: true });
@@ -820,7 +820,7 @@
       + `<label class="gp-field"><span>Res</span><select class="sgdb-field gp-res" data-k="resH"><option value="0"${(p.resH | 0) <= 0 ? " selected" : ""}>Global</option>${[720, 1080, 1440, 2160].map(r => `<option value="${r}"${(p.resH | 0) === r ? " selected" : ""}>${r}p</option>`).join("")}</select></label>`
       + `<label class="gp-field"><span>Mbps</span><input class="sgdb-field gp-num" data-k="mbps" type="number" min="1" max="200" placeholder="global" value="${(p.mbps | 0) > 0 ? (p.mbps | 0) : ""}"></label>`
       + `<button class="tiny-btn danger gp-del" title="Remove this profile" aria-label="Remove profile">Remove</button>`
-      + `</div>`).join("") || `<div class="gp-empty">No profiles yet — add one to give a specific game its own capture quality.</div>`;
+      + `</div>`).join("") || `<div class="gp-empty">No profiles yet. Add one to give a specific game its own capture quality.</div>`;
     if (!host._wired) {
       host._wired = true;
       const upd = e => {
@@ -906,7 +906,7 @@
     r.then(json => {
       let devs = []; try { devs = JSON.parse(json || "[]"); } catch {}
       const cur = state.settings[savedKey] || "";
-      sel.innerHTML = '<option value="">System default</option>' + (devs.length ? devs.map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join("") : '<option value="" disabled>— no devices detected —</option>');
+      sel.innerHTML = '<option value="">System default</option>' + (devs.length ? devs.map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join("") : '<option value="" disabled>No devices detected</option>');
       sel.value = cur; if (sel.value !== cur) sel.value = "";
     });
   }
@@ -959,7 +959,7 @@
     const ev = v => { const n = Math.round(v); return Math.max(2, n - (n % 2)); };
     return { w: ev((maxX - minX) * 1080), h: ev((maxY - minY) * 1080) };
   }
-  function updateDualOut() { const out = $("#capDualOut"); if (!out) return; const s = dualOutSize(); out.textContent = s ? (s.w + "×" + s.h + " · H.264 · 60fps") : "—"; }
+  function updateDualOut() { const out = $("#capDualOut"); if (!out) return; const s = dualOutSize(); out.textContent = s ? (s.w + "×" + s.h + " · H.264 · 60fps") : "none"; }
   function populateMonitors() {
     const r = clipsNative.listMonitors(); if (!r || !r.then) return;
     r.then(json => {
@@ -992,7 +992,7 @@
       const left = s.r.x * scale + ox, top = s.r.y * scale + oy, w = s.r.w * scale, h = s.r.h * scale;
       return `<div class="cap-dscreen ${s.k}" data-k="${s.k}" style="left:${left}px;top:${top}px;width:${w}px;height:${h}px">`
         + `<div class="nm">${esc(s.name)}</div>`
-        + (two ? `<button class="drop" data-k="${s.k}" title="Remove this screen — record just the other">×</button>` : "")
+        + (two ? `<button class="drop" data-k="${s.k}" title="Remove this screen (record just the other)">×</button>` : "")
         + `<div class="hdl" data-k="${s.k}"></div></div>`;
     }).join("");
     wireDualDrag(canvas);
@@ -1181,7 +1181,7 @@
         if (!on && elev) { state.settings.autostartElevated = false; const e = $("#toggleAutostartElev"); if (e) e.setAttribute("aria-checked", "false"); }
         save();
         clipsNative.setAutostartMode(on ? (elev ? "elevated" : "on") : "off");
-        showToast("Start with Windows", on ? "Sparta Clips will launch to the tray on sign-in." : (elev ? "Off — Windows will ask for approval to remove the elevated task." : "Off."));
+        showToast("Start with Windows", on ? "Sparta Clips will launch to the tray on sign-in." : (elev ? "Off. Windows will ask for approval to remove the elevated task." : "Off."));
     }); }
     { const t = $("#toggleAutostartElev"); if (t) t.addEventListener("click", () => {
         const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on));
@@ -1191,7 +1191,7 @@
         clipsNative.setAutostartMode(on ? "elevated" : (state.settings.autostart === true ? "on" : "off"));
         showToast("Start elevated", on
           ? "Windows will ask for approval to create the scheduled task…"
-          : (state.settings.autostart === true ? "Windows will ask for approval to remove the task — falling back to the standard launcher." : "Off."));
+          : (state.settings.autostart === true ? "Windows will ask for approval to remove the task. Falling back to the standard launcher." : "Off."));
     }); }
     // C# reports the observable autostart state (Run key vs scheduled task) — reconcile the saved settings + toggles.
     window.onAutostartState = (st) => { try {
@@ -1205,9 +1205,9 @@
     { const t = $("#toggleReleaseOnClose"); if (t) t.addEventListener("click", () => { const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on)); state.settings.releaseUiOnClose = on; save(); showToast("Keep running when closed", on ? "The X keeps Sparta Clips in the tray." : "The X quits Sparta Clips fully."); }); }
     { const e = $("#setOverlayPos"); if (e) e.addEventListener("change", () => {
         state.settings.overlayPos = e.value; save();
-        showToast("Recording indicator", "Moves to the " + e.options[e.selectedIndex].text.toLowerCase() + " — takes effect right away, even mid-recording.");
+        showToast("Recording indicator", "Moves to the " + e.options[e.selectedIndex].text.toLowerCase() + ". Takes effect right away, even mid-recording.");
     }); }
-    { const t = $("#toggleOverlay"); if (t) t.addEventListener("click", () => { const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on)); state.settings.overlayEnabled = on; save(); showToast("Recording indicator", on ? "A ● REC timer shows over the game while recording." : "Off — no in-game recording indicator."); }); }
+    { const t = $("#toggleOverlay"); if (t) t.addEventListener("click", () => { const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on)); state.settings.overlayEnabled = on; save(); showToast("Recording indicator", on ? "A ● REC timer shows over the game while recording." : "Off: no in-game recording indicator."); }); }
     { const t = $("#toggleHoverPreviews"); if (t) t.addEventListener("click", () => {
         const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on));
         state.settings.hoverPreviews = on; save();
@@ -1220,7 +1220,7 @@
     renderAutoRec();
     { const t = $("#toggleAutoRecord"); if (t) t.addEventListener("click", () => {
         state.settings.autoRecord = !state.settings.autoRecord; save(); renderAutoRec();
-        showToast("Auto-record", state.settings.autoRecord ? (autoRecList().some(g => g.on !== false) ? "On — listed games are recorded when they launch." : "On — add a game to the list below.") : "Off.");
+        showToast("Auto-record", state.settings.autoRecord ? (autoRecList().some(g => g.on !== false) ? "On: listed games are recorded when they launch." : "On: add a game to the list below.") : "Off.");
     }); }
     { const b = $("#autoRecAdd"); if (b) b.addEventListener("click", openAutoRecPicker); }
     { const b = $("#autoRecBrowse"); if (b) b.addEventListener("click", async () => {
@@ -1232,7 +1232,7 @@
     let _updInfo = null;
     const updBase = () => !_updInfo ? "Sparta Clips" : "Sparta Clips " + _updInfo.version + (_updInfo.installed ? "" : " · portable copy (updates are for installed copies)");
     const setUpdStatus = (t) => { const s = $("#updStatus"); if (s) s.textContent = t; };
-    { const t = $("#toggleAutoUpdate"); if (t) t.addEventListener("click", () => { const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on)); state.settings.autoUpdate = on; save(); showToast("Automatic updates", on ? "Sparta Clips will ask when a new version is out." : "Off — use “Check for updates” any time."); }); }
+    { const t = $("#toggleAutoUpdate"); if (t) t.addEventListener("click", () => { const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on)); state.settings.autoUpdate = on; save(); showToast("Automatic updates", on ? "Sparta Clips will ask when a new version is out." : "Off. Use “Check for updates” any time."); }); }
     { const b = $("#checkUpdatesBtn"); if (b) b.addEventListener("click", () => { b.disabled = true; clipsNative.checkForUpdates(); setTimeout(() => { b.disabled = false; }, 4000); }); }
     window.onUpdateStatus = (r) => { try {
       const st = r && r.state, v = (r && r.latest) || "";
@@ -1242,7 +1242,7 @@
       if (st === "uptodate") setUpdStatus(updBase() + " · up to date");
       else if (st === "available") setUpdStatus(updBase() + " · version " + v + " is available");
       else if (st === "dev") setUpdStatus(updBase() + " · version " + v + " is on GitHub");
-      else setUpdStatus(updBase() + " · couldn't reach GitHub — try again later");
+      else setUpdStatus(updBase() + " · couldn't reach GitHub, try again later");
     } catch {} };
     (async () => { try {
       const j = await clipsNative.getUpdateInfo(); if (!j) return;
@@ -1263,7 +1263,7 @@
         if (state.settings.captureEncoder === "h265" && newRes > 1080 && _hevcNative === false) {
           const ok = await confirmDouble({
             title: "High-resolution HEVC preview",
-            body: "Your system has <b>no hardware HEVC codec</b>, so <b>H.265 / HEVC above 1080p</b> is converted to H.264 for in-app preview — that can be <b>slow or stutter</b> at 1440p+ / 60fps+. Recording and export are unaffected; this only impacts in-app playback.<br><br>Keep <b>1080p</b> for smooth preview, or record at " + newRes + "p anyway?",
+            body: "Your system has <b>no hardware HEVC codec</b>, so <b>H.265 / HEVC above 1080p</b> is converted to H.264 for in-app preview, which can be <b>slow or stutter</b> at 1440p+ / 60fps+. Recording and export are unaffected; this only impacts in-app playback.<br><br>Keep <b>1080p</b> for smooth preview, or record at " + newRes + "p anyway?",
             confirmLabel: "Use " + newRes + "p anyway", secondLabel: "Sure? Click again to confirm"
           });
           if (!ok) { e.value = String(state.settings.captureResH ?? 1080); return; }   // revert the SELECT to the saved value — the hardcoded 1080 used to clobber e.g. a 720p setting on cancel
@@ -1284,12 +1284,12 @@
               state.settings.captureResH = 1080; const r = $("#capRes"); if (r) r.value = "1080"; save(); pushCaptureSettings();
             }
             showToast("HEVC preview", native
-              ? "Hardware HEVC detected — HEVC clips preview natively at any resolution."
-              : "No system HEVC codec — HEVC clips convert to H.264 for preview, so resolution is kept at 1080p (higher needs a double-confirm).");
+              ? "Hardware HEVC detected: HEVC clips preview natively at any resolution."
+              : "No system HEVC codec: HEVC clips convert to H.264 for preview, so resolution is kept at 1080p (higher needs a double-confirm).");
           });
         }
-        else if (e.value === "av1_hw") { clipsNative.ensureAv1Encoder(); showToast("AV1 — hardware", "Smallest files, hardware-encoded. Fetching the FFmpeg encoder (one-time)."); }
-        else if (e.value === "av1_sw") { clipsNative.ensureAv1Encoder(); showToast("AV1 — software", "Smallest files, encoded on the CPU (libSVT-AV1) — slower, best for short clips & replays. Fetching FFmpeg (one-time)."); }
+        else if (e.value === "av1_hw") { clipsNative.ensureAv1Encoder(); showToast("AV1 hardware", "Smallest files, hardware-encoded. Fetching the FFmpeg encoder (one-time)."); }
+        else if (e.value === "av1_sw") { clipsNative.ensureAv1Encoder(); showToast("AV1 software", "Smallest files, encoded on the CPU (libSVT-AV1). Slower, best for short clips & replays. Fetching FFmpeg (one-time)."); }
     }); }
     { const b = $("#hevcRescanBtn"); if (b) b.addEventListener("click", rescanHevc); }
     { const e = $("#capCap"); if (e) e.addEventListener("change", () => { state.settings.captureCapGB = e.value | 0; save(); pushCaptureSettings(); }); }
@@ -1299,8 +1299,8 @@
     { const t = $("#toggleCapChat"); if (t) t.addEventListener("click", () => { const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on)); state.settings.captureChat = on; save(); pushCaptureSettings(); applyChatDeps(); showToast("Chat track", on ? "New recordings capture a separate chat track from the chosen output device." : "Off."); }); }
     { const e = $("#capChatDevice"); if (e) e.addEventListener("change", () => { state.settings.captureChatDevice = e.value; save(); clipsNative.setChatDevice(e.value); showToast("Chat device", e.value ? (e.options[e.selectedIndex] ? e.options[e.selectedIndex].text : "Selected") : "System default"); }); }
     { const t = $("#toggleCapAuto"); if (t) t.addEventListener("click", () => { const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on)); state.settings.autoClip = on; save(); showToast("Auto-record", on ? "Recording starts automatically when you launch a game." : "Off."); }); }
-    { const t = $("#toggleCapReplay"); if (t) t.addEventListener("click", () => { const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on)); state.settings.replayEnabled = on; save(); applyReplayArm(); showToast("Instant replay", on ? "Armed — a background buffer is rolling; press your Save-replay hotkey any time." : "Off."); }); }
-    { const t = $("#toggleCapAutoHighlight"); if (t) t.addEventListener("click", () => { const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on)); state.settings.autoHighlight = on; save(); clipsNative.setAutoHighlight(on); showToast("Auto-highlight", on ? "On — League/TFT kills & assists auto-save a replay (Instant replay must be on)." : "Off."); }); }
+    { const t = $("#toggleCapReplay"); if (t) t.addEventListener("click", () => { const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on)); state.settings.replayEnabled = on; save(); applyReplayArm(); showToast("Instant replay", on ? "Armed: a background buffer is rolling. Press your Save-replay hotkey any time." : "Off."); }); }
+    { const t = $("#toggleCapAutoHighlight"); if (t) t.addEventListener("click", () => { const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on)); state.settings.autoHighlight = on; save(); clipsNative.setAutoHighlight(on); showToast("Auto-highlight", on ? "On: League/TFT kills & assists auto-save a replay (Instant replay must be on)." : "Off."); }); }
     { const e = $("#capReplayLen"), lab = $("#capReplayLenVal");
       if (e) {
         e.addEventListener("input", () => { const v = snapReplayLen(e.value); if ((e.value | 0) !== v) e.value = v; if (lab) lab.textContent = replayLenLabel(v); const est = $("#capReplaySizeEst"); if (est) est.textContent = "≈ " + fmtMB(estCaptureRates().perSec * v) + " · " + replayLenLabel(v); e.style.setProperty("--vol", rangeFillPct(e)); });
@@ -1334,7 +1334,7 @@
           window.onFolderWritable = ok => { clearTimeout(t); window.onFolderWritable = null; res(!!ok); };
           const r = clipsNative.checkFolderWritable(dir); if (!r || !r.then) { clearTimeout(t); window.onFolderWritable = null; res(true); }   // browser preview: allow
         });
-        if (!w) { showToast("Save folder", "Can't write to that folder — pick another (it may be read-only, unreachable, or need administrator rights)."); return; }
+        if (!w) { showToast("Save folder", "Can't write to that folder. Pick another (it may be read-only, unreachable, or need administrator rights)."); return; }
         state.settings.clipFolder = dir; save();
         clipsNative.setClipsDir(dir);
         refreshClipFolderLabel();
@@ -1444,7 +1444,7 @@
         _recording = !!(detail && detail.recording); _recPaused = _recording && !!(detail && detail.paused);
         _waitingApp = !_recording && detail && detail.waiting ? String(detail.waiting) : "";
         if (_waitingApp && !wasWait) showToast("Waiting for " + _waitingApp, "Recording starts automatically as soon as it opens.");
-        else if (_recording && !wasRec) showToast("Recording", "Manual capture started — Stop saves it to your clips.");
+        else if (_recording && !wasRec) showToast("Recording", "Manual capture started. Stop saves it to your clips.");
         updateClipRecUI(); syncRecElapsed();
       }
       else if (ev === "replay") { _replayArmed = !!(detail && detail.armed); updateClipRecUI(); }   // HUD-only state — a full gallery rebuild on every arm/disarm (each game focus change under armPolicy "game") was wasted work
@@ -1461,7 +1461,7 @@
         _pendingAuto = null;
         showToast("Clip saved", nm); clipsNative.requestClips();   // one refresh — C# also pushes the fresh list once after "saved" (was 4 rebuilds per save)
       }
-      else if (ev === "autoclip") { _pendingAuto = { label: (detail && detail.label) || "Highlight", at: Date.now() }; showToast("Auto-clip", "Highlight detected" + (detail && detail.label ? " · " + detail.label : "") + " — saving…"); }
+      else if (ev === "autoclip") { _pendingAuto = { label: (detail && detail.label) || "Highlight", at: Date.now() }; showToast("Auto-clip", "Highlight detected" + (detail && detail.label ? " · " + detail.label : "") + ", saving…"); }
       else if (ev === "exportjob") { clipJobUi(detail || {}); }
       else if (ev === "library") {   // the clips folder changed outside the app (Explorer delete/rename/copy-in)
         clearTimeout(_delRefreshT); _delRefreshT = setTimeout(() => clipsNative.requestClips(), 50);
@@ -1473,19 +1473,19 @@
         clearTimeout(_delRefreshT); _delRefreshT = setTimeout(() => clipsNative.requestClips(), 150);
       }
       else if (ev === "segprogress") { if (detail && detail.total > 1) showToast("Exporting segments…", "Done " + detail.done + " of " + detail.total); }
-      else if (ev === "transcoding") { showToast("Encoding AV1…", "Finishing your clip — it'll appear in the gallery shortly."); }
+      else if (ev === "transcoding") { showToast("Encoding AV1…", "Finishing your clip. It'll appear in the gallery shortly."); }
       else if (ev === "av1fail") { showToast("AV1 encode failed", "Saved the recording as H.264 instead."); }
       else if (ev === "recfail") { _recording = false; _recPaused = false; updateClipRecUI(); showToast("Recording failed", (detail && detail.reason) ? String(detail.reason).slice(0, 140) : "The capture engine couldn't record. Try a different encoder in Settings, or check the logs."); if (_view === "gallery") renderLibrary(); }
-      else if (ev === "micfail") { const chat = detail && detail.track === "chat"; showToast(chat ? "Chat audio" : "Microphone", "Couldn't capture the " + (chat ? "chat device" : "mic") + " — check Windows privacy settings (Microphone) or that the device is connected."); }
-      else if (ev === "disklow") { showToast("Disk almost full", "Recording stopped — what was captured has been saved."); }
+      else if (ev === "micfail") { const chat = detail && detail.track === "chat"; showToast(chat ? "Chat audio" : "Microphone", "Couldn't capture the " + (chat ? "chat device" : "mic") + ". Check Windows privacy settings (Microphone) or that the device is connected."); }
+      else if (ev === "disklow") { showToast("Disk almost full", "Recording stopped. What was captured has been saved."); }
       else if (ev === "trimfail") { const rep = _replaySaving; _replaySaving = false; showToast("Save failed", rep ? "Couldn't save the replay. Try again in a moment." : "Couldn't write the clip from that selection."); if (_view === "gallery") renderLibrary(); }
       else if (ev === "pinwaiting") { _replaySaving = false; showToast("Nothing to save yet", "Instant replay is waiting for " + ((detail && detail.app) || "your pinned app") + " to open."); if (_view === "gallery") renderLibrary(); }
       else if (ev === "gpusafe") { showToast("Recording switched to the CPU", "The graphics driver's video encoder failed. Sparta Clips stays off it until Windows restarts."); }
       else if (ev === "gpupaused") { _replaySaving = false; const m = (detail && detail.minutes) || 0; showToast("Instant replay paused", "The graphics driver stopped responding. Retrying" + (m ? " in " + m + " min" : " soon") + ", or use Retry in the tray menu."); if (_view === "gallery") renderLibrary(); }
       else if (ev === "replaybroken") { _replaySaving = false; showToast("Instant replay stopped recording", "Sparta Clips is restarting it. Try again in a few seconds."); if (_view === "gallery") renderLibrary(); }
-      else if (ev === "noreplay") { _replaySaving = false; showToast("Instant replay", state.settings.replayEnabled === false ? "Instant replay is off — turn it on in Settings." : (state.settings.armPolicy === "game" ? "No game detected — replay only arms while a game is in focus." : "Nothing buffered yet.")); }
-      else if (ev === "marked") { showToast("Moment marked", "Bookmarked at " + clipDur((detail && detail.t) || 0) + " — it'll show on the timeline when you open this clip."); }
-      else if (ev === "marknorec") { showToast("Nothing to mark", "Start a recording first — the mark hotkey bookmarks the live recording."); }
+      else if (ev === "noreplay") { _replaySaving = false; showToast("Instant replay", state.settings.replayEnabled === false ? "Instant replay is off. Turn it on in Settings." : (state.settings.armPolicy === "game" ? "No game detected. Replay only arms while a game is in focus." : "Nothing buffered yet.")); }
+      else if (ev === "marked") { showToast("Moment marked", "Bookmarked at " + clipDur((detail && detail.t) || 0) + ". It'll show on the timeline when you open this clip."); }
+      else if (ev === "marknorec") { showToast("Nothing to mark", "Start a recording first. The mark hotkey bookmarks the live recording."); }
     } catch {}
   };
 
@@ -1496,7 +1496,7 @@
   }
   function toggleClipRecord() {
     if (_recording || _waitingApp) clipsNative.stopManualCapture();
-    else { clipsNative.startManualCapture(curGameTitle()); showToast("Recording", "Capturing — press again (or your record hotkey) to stop."); }
+    else { clipsNative.startManualCapture(curGameTitle()); showToast("Recording", "Capturing. Press again (or your record hotkey) to stop."); }
   }
   function updateClipRecUI() {
     // Instant-replay owns the capture device, so manual Record & Save-replay are mutually exclusive (ClipRecorder.Start
@@ -1572,7 +1572,7 @@
     clearTimeout(_jobHideT);
     if (d.state === "start") _job = { state: "start", p: 0, label: d.label || "Creating clip", name: "", count: 1, export: /^Exporting/.test(d.label || "") };
     else if (d.state === "progress") { _job.state = "progress"; _job.p = Math.max(_job.p || 0, Math.min(0.99, +d.p || 0)); }
-    else if (d.state === "cancelled") { _job.state = "cancelled"; _job.cancelling = false; _jobHideT = setTimeout(() => { _job.state = ""; paintJobPills(); }, 3500); showToast("Cancelled", _job.export ? "The export was stopped — no file was written." : "Clip creation was stopped."); }
+    else if (d.state === "cancelled") { _job.state = "cancelled"; _job.cancelling = false; _jobHideT = setTimeout(() => { _job.state = ""; paintJobPills(); }, 3500); showToast("Cancelled", _job.export ? "The export was stopped. No file was written." : "Clip creation was stopped."); }
     else if (d.state === "done") { _job.state = "done"; _job.name = d.name || ""; _job.path = d.path || ""; _job.count = d.count || 1; _jobHideT = setTimeout(() => { _job.state = ""; paintJobPills(); }, 9000); }
     else if (d.state === "fail") { _job.state = "fail"; _jobHideT = setTimeout(() => { _job.state = ""; paintJobPills(); }, 6000); }
     paintJobPills();
@@ -1622,7 +1622,7 @@
   const SHARE_TIERS = [{ v: 0, label: "Original" }, { v: 500, label: "500 MB · Nitro" }, { v: 100, label: "100 MB" }, { v: 50, label: "50 MB" }, { v: 25, label: "25 MB" }, { v: 10, label: "10 MB · free" }];
   let _shareName = "", _shareTier = 25, _shareFps = 0, _shareDur = 0, _shareIn = 0, _shareOut = 0, _shareReady = false, _shareRenderT = null;
   function shareFpsTiers(nativeFps) {
-    const n = snapFps(nativeFps || 0); const out = [{ v: 0, label: (n || "—") + " (native)" }];
+    const n = snapFps(nativeFps || 0); const out = [{ v: 0, label: (n ? n + " (native)" : "Native") }];
     for (const f of [90, 60, 30]) if (n && f < n) out.push({ v: f, label: String(f) });
     return out;
   }
@@ -1705,21 +1705,21 @@
         const mb = bytes ? fmtShareMB(bytes) : "";   // bytes from C# -> MB (fmtMB takes MB, not bytes)
         setShareDrag("ready", "Drag me into Discord" + (mb ? " · " + mb : ""));
         // Red only when it can't be uploaded at all; a size the user picked on purpose (Nitro) is just a grey note.
-        if (bytes && bytes > 500 * 1024 * 1024) setShareStatus("≈ " + mb + " — too big for Discord, even with Nitro (500 MB). Pick a smaller size.");
+        if (bytes && bytes > 500 * 1024 * 1024) setShareStatus("≈ " + mb + ", too big for Discord even with Nitro (500 MB). Pick a smaller size.");
         else if (bytes && bytes > 10 * 1024 * 1024) setShareStatus("Uploads with Discord Nitro · free accounts are limited to 10 MB", "note");
         else setShareStatus("");
         requestAnimationFrame(reportShareDragRect);
       }
-      else { _shareReady = false; setShareDrag("err", "Couldn't prepare — try a smaller size"); }
+      else { _shareReady = false; setShareDrag("err", "Couldn't prepare. Try a smaller size"); }
       updateShareBtn();
     } catch {}
   };
   window.onShare = (stage, pct, name) => {
     try {
       if (stage === "render") { if (!_shareReady) setShareDrag("busy", "Preparing clip… " + (pct | 0) + "%"); else setShareStatus("Preparing… " + (pct | 0) + "%"); }
-      else if (stage === "copied") { setShareStatus("Copied ✓ — paste into Discord (Ctrl+V)"); showToast("Clip copied", "Paste it into Discord with Ctrl+V."); const b = $("#shareCopy"); if (b) { b.classList.add("ok"); b.textContent = "Copied ✓"; setTimeout(() => { b.classList.remove("ok"); updateShareBtn(); }, 1400); } }
-      else if (stage === "notready") setShareStatus("Still preparing — one moment.");
-      else if (stage === "error") setShareStatus("Couldn't render — try a smaller size.");
+      else if (stage === "copied") { setShareStatus("Copied ✓ Paste into Discord (Ctrl+V)"); showToast("Clip copied", "Paste it into Discord with Ctrl+V."); const b = $("#shareCopy"); if (b) { b.classList.add("ok"); b.textContent = "Copied ✓"; setTimeout(() => { b.classList.remove("ok"); updateShareBtn(); }, 1400); } }
+      else if (stage === "notready") setShareStatus("Still preparing, one moment.");
+      else if (stage === "error") setShareStatus("Couldn't render. Try a smaller size.");
     } catch {}
   };
   // No managed installs in the standalone (no PCSX2/RPCS3/Remote Play) — a no-op keeps the C# callback contract safe.
@@ -1731,7 +1731,7 @@
       if (st === "down") { if (now - _dlLast > 1500) { _dlLast = now; showToast("Downloading encoder", "FFmpeg " + (pct != null ? Math.round(pct) + "%" : "…")); } }
       else if (st === "extract") showToast("Installing encoder", "Extracting FFmpeg…");
       else if (st === "done") showToast("Encoder ready", "FFmpeg is installed.");
-      else if (st === "fail_download" || st === "failed") { showClipPreparing(false); showToast("Encoder download failed", "Couldn't fetch FFmpeg — check your connection, then try again."); }
+      else if (st === "fail_download" || st === "failed") { showClipPreparing(false); showToast("Encoder download failed", "Couldn't fetch FFmpeg. Check your connection, then try again."); }
     } catch {}
   };
   { const b = $("#shareCopy"); if (b) b.addEventListener("click", doShare); }
@@ -1831,7 +1831,7 @@
          <button class="gal-btn" id="galCancelBtn">Cancel</button>`
       : `<button class="gal-btn" id="galSelectBtn" title="Select multiple clips to delete or rename">Select</button>`;
     const storage = capGB > 0
-      ? `<div class="gal-storage" title="Clip storage — ${usedGB.toFixed(1)} of ${capGB} GB used">${DISK_ICO}<div class="gal-meter${pct >= 85 ? " full" : ""}"><span style="width:${pct}%"></span></div><span class="gal-meter-txt">${usedGB.toFixed(1)} / ${capGB} GB</span></div>`
+      ? `<div class="gal-storage" title="Clip storage: ${usedGB.toFixed(1)} of ${capGB} GB used">${DISK_ICO}<div class="gal-meter${pct >= 85 ? " full" : ""}"><span style="width:${pct}%"></span></div><span class="gal-meter-txt">${usedGB.toFixed(1)} / ${capGB} GB</span></div>`
       : `<div class="gal-storage" title="Space used by your clips">${DISK_ICO}<span class="gal-meter-txt">${clipBytes(_clipsTotal)} used</span></div>`;
     const header = `<div class="gal-head">
       <div class="gal-search">
@@ -1861,7 +1861,7 @@
     const body = shown.length
       ? sortGroupClips(shown, sortMode).map(g => `<div class="gal-group">${esc(g.label)}</div><div class="gal-grid">${g.items.map(galCardHTML).join("")}</div>`).join("")
       : (filtered && items.length) ? `<div class="gal-empty"><h3>No clips match</h3><p>Nothing fits this game and type together.</p><button class="gal-btn" id="galClearFilters">Show all clips</button></div>`
-      : ((_replaySaving || !_clipsLoaded) ? "" : `<div class="gal-empty"><div class="gal-empty-omega">Ω</div><h3>No clips yet</h3><p>Press <b>Save replay</b> in the title bar to grab the last moments — or turn Instant replay off in Settings for a manual <b>Record</b> button. New clips appear here automatically.</p><button class="gal-btn primary" id="galEmptySettings">Open capture settings</button></div>`);
+      : ((_replaySaving || !_clipsLoaded) ? "" : `<div class="gal-empty"><div class="gal-empty-omega">Ω</div><h3>No clips yet</h3><p>Press <b>Save replay</b> in the title bar to grab the last moments, or turn Instant replay off in Settings for a manual <b>Record</b> button. New clips appear here automatically.</p><button class="gal-btn primary" id="galEmptySettings">Open capture settings</button></div>`);
     host.innerHTML = `<div class="gallery${_galSelecting ? " selecting" : ""}" style="--gal-scale:${(((state.settings.galCardScale | 0) || 100) / 100)}">${header}${saving}${body}</div>`; paintJobPills();   // the rebuilt toolbar shows a running Create-clip job
     host.scrollTop = prevScroll;
     updateClipRecUI();
@@ -2459,8 +2459,8 @@
   async function doExport(format, inc, vopt) {
     const n = curClipName(); if (!n) return;
     const sel = clipSelActive(), inS = sel ? _clipIn : 0, outS = sel ? _clipOut : (_clipDur || 0);
-    if (outS - inS < 0.1) { showToast("Export", "Nothing to export — the selection is empty."); return; }
-    if (format === "gif" && outS - inS > 30) { showToast("GIF is long", "This range is over 30s — the GIF may be very large. Trim the selection for a smaller file."); }
+    if (outS - inS < 0.1) { showToast("Export", "Nothing to export: the selection is empty."); return; }
+    if (format === "gif" && outS - inS > 30) { showToast("GIF is long", "This range is over 30s, so the GIF may be very large. Trim the selection for a smaller file."); }
     const gm = parseClip(n).game || n.replace(/\.[^.]+$/, "");
     const stem = (gm || "clip").replace(/[^\w.-]+/g, "_");
     const FILTERS = { gif: "Animated GIF (*.gif)|*.gif", mp4: "MP4 video (*.mp4)|*.mp4", mov: "QuickTime movie (*.mov)|*.mov", mkv: "Matroska video (*.mkv)|*.mkv" };
@@ -2549,7 +2549,7 @@
   }
   window.onExport = (ok, path) => {
     if (ok) { const f = String(path || "").split(/[\\/]/).pop(); showToast("Exported", f ? ("Saved " + f + ".") : "Saved to your chosen file."); }
-    else showToast("Export failed", "Couldn't write that file — check the location and try again.");
+    else showToast("Export failed", "Couldn't write that file. Check the location and try again.");
   };
   function renderRecentClips() {
     const host = $("#clipRecent"); if (!host) return;
@@ -2565,13 +2565,13 @@
   }
   function loadMicTrack(name) {
     decodeWave(micUrl(name)).then(w => { if (_clipName !== name) return; _micWave = w; _micBuf = w && w.buffer;
-      if (!w) { _micReadable = false; showToast("Mic track", "The mic recording is unreadable — it'll be left out of exports."); }
+      if (!w) { _micReadable = false; showToast("Mic track", "The mic recording is unreadable, so it'll be left out of exports."); }
       else if (w.dur > 0 && Math.abs((_micTlEnd - _micBase) - w.dur) > 0.1) _micTlEnd = _micBase + w.dur;   // match the lane to the real sidecar length
       renderMicLane(); });
   }
   function loadChatTrack(name) {
     decodeWave(chatUrl(name)).then(w => { if (_clipName !== name) return; _chatWave = w; _chatBuf = w && w.buffer;
-      if (!w) { _chatReadable = false; showToast("Chat track", "The chat recording is unreadable — it'll be left out of exports."); }
+      if (!w) { _chatReadable = false; showToast("Chat track", "The chat recording is unreadable, so it'll be left out of exports."); }
       else if (w.dur > 0 && Math.abs((_chatTlEnd - _chatBase) - w.dur) > 0.1) _chatTlEnd = _chatBase + w.dur;
       renderChatLane(); });
   }
@@ -2867,7 +2867,7 @@
         const [c0, c1] = tlView(), fv = (ed - c0) / ((c1 - c0) || 1);   // keep the handle at its screen position
         tl && tl.classList.add("zoomed", "fine");
         animateTlView(ed - fv * span, ed - fv * span + span, 240);
-        showToast("Fine adjust", "Zoomed to " + (Math.round(span * 10) / 10) + " s — slide for frame-level trims, release to zoom out.");
+        showToast("Fine adjust", "Zoomed to " + (Math.round(span * 10) / 10) + " s. Slide for frame-level trims, release to zoom out.");
         try { navigator.vibrate && navigator.vibrate(10); } catch {}
         panRaf = requestAnimationFrame(panTick);
       };
@@ -3129,9 +3129,9 @@
   { const b = $("#clipPreview"); if (b) b.addEventListener("click", () => { seekClip(_clipIn); const v = ensureVideo(); if (v) v.play().catch(() => {}); }); }
   { const e = $("#clipVidVol"), l = $("#clipVidVolVal"); if (e) e.addEventListener("input", () => { _vidVol = e.value | 0; if (l) l.textContent = _vidVol + "%"; e.style.setProperty("--vol", rangeFillPct(e)); applyClipVols(); }); }
   { const e = $("#clipMicVol"), l = $("#clipMicVolVal"); if (e) e.addEventListener("input", () => { _micVol = e.value | 0; if (l) l.textContent = _micVol + "%"; e.style.setProperty("--vol", rangeFillPct(e)); applyClipVols(); }); }
-  { const b = $("#clipMicMute"); if (b) b.addEventListener("click", () => { _micMuted = !_micMuted; state.settings.clipMicMuted = _micMuted; save(); b.setAttribute("aria-pressed", String(_micMuted)); applyClipVols(); showToast("Mic track", _micMuted ? "Muted — silenced in preview and left out of the exported clip (saved)." : "Unmuted (saved)."); }); }
+  { const b = $("#clipMicMute"); if (b) b.addEventListener("click", () => { _micMuted = !_micMuted; state.settings.clipMicMuted = _micMuted; save(); b.setAttribute("aria-pressed", String(_micMuted)); applyClipVols(); showToast("Mic track", _micMuted ? "Muted: silenced in preview and left out of the exported clip (saved)." : "Unmuted (saved)."); }); }
   { const e = $("#clipChatVol"), l = $("#clipChatVolVal"); if (e) e.addEventListener("input", () => { _chatVol = e.value | 0; if (l) l.textContent = _chatVol + "%"; e.style.setProperty("--vol", rangeFillPct(e)); applyClipVols(); }); }
-  { const b = $("#clipChatMute"); if (b) b.addEventListener("click", () => { _chatMuted = !_chatMuted; state.settings.clipChatMuted = _chatMuted; save(); b.setAttribute("aria-pressed", String(_chatMuted)); applyClipVols(); showToast("Chat track", _chatMuted ? "Muted — silenced in preview and left out of exports (saved)." : "Unmuted (saved)."); }); }
+  { const b = $("#clipChatMute"); if (b) b.addEventListener("click", () => { _chatMuted = !_chatMuted; state.settings.clipChatMuted = _chatMuted; save(); b.setAttribute("aria-pressed", String(_chatMuted)); applyClipVols(); showToast("Chat track", _chatMuted ? "Muted: silenced in preview and left out of exports (saved)." : "Unmuted (saved)."); }); }
   { const b = $("#clipMicDelBtn"); if (b) b.addEventListener("click", () => {
       const n = curClipName(); if (!n || !_hasMic) return;
       clipsNative.deleteMic(n); _hasMic = false; _micRemoved = true; stopMicSrc(); _micBuf = null;
@@ -3152,7 +3152,7 @@
   { const b = $("#clipCombine"); if (b) b.addEventListener("click", () => {
       const n = segCount(); if (n < 1) return;
       clipsNative.exportSegments(_clipName, JSON.stringify(segExportOpts(true)));
-      showToast("Combining " + n + " segments…", "Merging into one clip in the Edited folder — it'll appear in the gallery.");
+      showToast("Combining " + n + " segments…", "Merging into one clip in the Edited folder. It'll appear in the gallery.");
       closeClipPage();
   }); }
   { const b = $("#clipCreate"); if (b) b.addEventListener("click", () => {
@@ -3161,7 +3161,7 @@
       if (segCount() > 0) {
         const n = segCount();
         clipsNative.exportSegments(_clipName, JSON.stringify(segExportOpts(false)));
-        showToast("Creating " + n + " clips…", (isPure ? "Smart cut" : "Re-encoding") + " each segment to the Edited folder — they'll appear in the gallery.");
+        showToast("Creating " + n + " clips…", (isPure ? "Smart cut" : "Re-encoding") + " each segment to the Edited folder. They'll appear in the gallery.");
         closeClipPage();
         return;
       }
@@ -3169,8 +3169,8 @@
       const changed = trimmed || _vidVol !== 100 || _hasMic || _hasChat;
       if (!changed) { showToast("Create clip", "Drag the timeline handles to select a part (or add segments) first."); return; }
       exportRange(_clipIn, _clipOut);
-      showToast("Creating clip…", isPure ? ("Smart cut " + clipDur(_clipOut - _clipIn) + " — near-lossless. It'll appear in the gallery (Edited).")
-                                         : ((_hasMic || _hasChat) ? "Mixing video + audio tracks — it'll appear in the gallery (Edited)." : "Re-encoding " + clipDur(_clipOut - _clipIn) + " — it'll appear in the gallery (Edited)."));
+      showToast("Creating clip…", isPure ? ("Smart cut " + clipDur(_clipOut - _clipIn) + " (near-lossless). It'll appear in the gallery (Edited).")
+                                         : ((_hasMic || _hasChat) ? "Mixing video + audio tracks. It'll appear in the gallery (Edited)." : "Re-encoding " + clipDur(_clipOut - _clipIn) + ". It'll appear in the gallery (Edited)."));
       closeClipPage();
   }); }
   { const b = $("#clipDeleteBtn"); if (b) b.addEventListener("click", () => { const n = curClipName(); if (!n) return; if (state.clipBookmarks) delete state.clipBookmarks[n]; if (state.clipSegments) delete state.clipSegments[n]; save(); closeClipPage(); clipsNative.deleteClip(n); }); }   // close first: the player lets go of the file; C# reports "deleted"
@@ -3348,11 +3348,11 @@
         catch (e) {
           console.error("config.json parse failed", e);
           try { await clipsNative.quarantineConfig(); } catch {}   // rename the bad file BEFORE flushDisk overwrites it with defaults
-          showToast("Settings couldn't be read", "Your saved config was unreadable and has been set aside — starting with defaults.");
+          showToast("Settings couldn't be read", "Your saved config was unreadable and has been set aside. Starting with defaults.");
         }
         if (parsed) {
           let disk = null;
-          try { disk = normalize(parsed); } catch (e) { console.error("normalize() failed on the disk config — using it raw", e); disk = parsed; }
+          try { disk = normalize(parsed); } catch (e) { console.error("normalize() failed on the disk config, using it raw", e); disk = parsed; }
           if (disk) { state = disk; try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch {} applyTheme(); showToast("Settings restored", "Loaded your saved configuration from disk"); }
         }
       }

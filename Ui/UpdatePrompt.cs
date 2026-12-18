@@ -144,13 +144,13 @@ namespace SpartaClips
             if (IsDisposed) return;
             if (setup == null)
             {
-                Fail("Download failed — check your connection and try again.");
+                Fail("Download failed. Check your connection and try again.");
                 return;
             }
-            _status.Text = "Installing — Sparta Clips will close and reopen in a moment…";
+            _status.Text = "Installing. Sparta Clips will close and reopen in a moment…";
             _bar.Value = 1;
             bool reopenWindow = false; try { reopenWindow = _reopenWindow(); } catch { }
-            if (!AppUpdater.LaunchInstaller(setup, reopenWindow)) { Fail("Couldn't start the installer — try again."); return; }
+            if (!AppUpdater.LaunchInstaller(setup, reopenWindow)) { Fail("Couldn't start the installer. Try again."); return; }
             await System.Threading.Tasks.Task.Delay(600);
             _installing = false;
             try { TrayCore.Instance?.QuitApp(); } catch { }

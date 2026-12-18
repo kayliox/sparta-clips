@@ -446,7 +446,7 @@ namespace SpartaClips
             {
             if (_armed) return false;   // instant-replay buffer owns the capture device; stop it before a full record
             if (_recording) return true;
-            if (!forceSw && DiskLow()) { DiagLog.Line("CLIP", "start refused: low disk"); Notify?.Invoke("recfail", Newtonsoft.Json.JsonConvert.SerializeObject(new { reason = "Low disk space — free up at least 1 GB on the clips drive." })); return false; }
+            if (!forceSw && DiskLow()) { DiagLog.Line("CLIP", "start refused: low disk"); Notify?.Invoke("recfail", Newtonsoft.Json.JsonConvert.SerializeObject(new { reason = "Low disk space. Free up at least 1 GB on the clips drive." })); return false; }
             _forceSwEncode = forceSw;
             // No caller passes a real title (the hotkey path always sends "") → resolve the foreground game NOW, so the
             // file gets a real name AND per-game profiles actually match. before: ApplyGameProfile("") never matched.

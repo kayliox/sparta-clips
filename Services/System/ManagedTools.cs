@@ -118,7 +118,7 @@ namespace SpartaClips
                     }
                 }
 
-                progress("extract", 100, "downloaded — installing…");
+                progress("extract", 100, "downloaded, installing…");
                 try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
                 System.IO.Compression.ZipFile.ExtractToDirectory(zip, staging, overwriteFiles: true);
                 if (!Directory.GetFiles(staging, t.ExeName, SearchOption.AllDirectories).Any())

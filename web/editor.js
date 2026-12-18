@@ -42,7 +42,7 @@
       { id: "split", label: "Split at the playhead", key: "S", icon: '<path d="M12 3v18"/><path d="M4 8h5v8H4zM15 8h5v8h-5z"/>', enabled: () => splitTargets().length > 0, act: () => splitAtPlayhead() },
       { id: "delete", label: "Delete", key: "Delete", icon: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>', enabled: () => E.sel.size > 0, act: () => deleteSel() },
       { id: "duplicate", label: "Duplicate", key: "Ctrl+D", icon: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/>', enabled: () => E.sel.size > 0, act: () => duplicateSel() },
-      { id: "ripple", label: "Ripple delete — close the gap", key: "Shift+Delete", icon: '<path d="M3 7h6M15 7h6M9 4l3 3-3 3M15 4l-3 3 3 3"/><path d="M5 14h14v6H5z"/>', enabled: () => E.sel.size > 0, act: () => rippleDelete() },
+      { id: "ripple", label: "Ripple delete (close the gap)", key: "Shift+Delete", icon: '<path d="M3 7h6M15 7h6M9 4l3 3-3 3M15 4l-3 3 3 3"/><path d="M5 14h14v6H5z"/>', enabled: () => E.sel.size > 0, act: () => rippleDelete() },
     ] },
     { id: "add", label: "Add", tools: [
       { id: "text", label: "Add text", key: "T", icon: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>', act: () => E.addText() },
@@ -227,7 +227,7 @@
   E.captionState = () => Object.assign({}, cap);
   E.generateCaptions = async (it, source) => {
     if (cap.busy) return;
-    if (!it) { E.toast("Captions", "Add a clip first — captions are made from its sound."); return; }
+    if (!it) { E.toast("Captions", "Add a clip first. Captions are made from its sound."); return; }
     if (!E.native) {   // browser preview: a cue to type into
       const r = await E.apply({ op: "add_caption", start: E.snapFrame(Math.max(it.start, E.pv.now())), dur: 2.5, text: "" }, "Add caption");
       if (r && r.ok && r.created) { E.sel = new Set(await E.whenCreated(r)); E.emitSel(); }
@@ -288,7 +288,7 @@
         <div class="ed-proj"><label class="ed-name-wrap" title="Click to rename the project"><input class="ed-name" id="edName" spellcheck="false" aria-label="Project name" maxlength="80">${svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>', 13)}</label>
           <span class="ed-status" id="edSaved" data-s="saved" title="Every change is saved automatically">${STATUS_ICO.saved}<span>Saved</span></span></div>
         <div class="ed-tsep" data-g="canvas"></div>
-        <div class="seg ed-presets ed-tg" id="edPresets" data-g="canvas" title="Canvas shape — keeps the layout relative">${PRESETS.map(p => `<button class="seg-btn" data-p="${p}">${p}</button>`).join("")}</div>
+        <div class="seg ed-presets ed-tg" id="edPresets" data-g="canvas" title="Canvas shape (the layout stays relative)">${PRESETS.map(p => `<button class="seg-btn" data-p="${p}">${p}</button>`).join("")}</div>
         <div class="ed-tsep"></div>
         <div class="ed-hist"><button class="ed-ico-btn" id="edUndo" title="Undo (Ctrl+Z)">${svg('<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/>')}</button><button class="ed-ico-btn" id="edRedo" title="Redo (Ctrl+Y)">${svg('<path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/>')}</button></div>
         ${TOOL_GROUPS.map(g => `<div class="ed-tsep" data-g="${g.id}"></div><div class="ed-tg" data-g="${g.id}" role="group" aria-label="${esc(g.label)}">${g.tools.map(toolBtn).join("")}</div>`).join("")}
@@ -319,8 +319,8 @@
             </div>
             <div class="ed-tp-right">
               <div class="seg ed-variant" id="edVariant" title="Preview and edit the normal video or the phone version (P)"><button class="seg-btn" data-v="main">Main</button><button class="seg-btn" data-v="phone">${svg('<rect x="7" y="2" width="10" height="20" rx="2"/>', 13)} Phone</button></div>
-              <div class="ed-meter" id="edMeter" title="Loudness (LUFS, short-term). The export is levelled to the target when Loudness is on."><div class="ed-meter-bar"><div class="ed-meter-fill" id="edMeterFill"></div><div class="ed-meter-tgt" id="edMeterTgt"></div></div><span id="edMeterTxt">— LUFS</span></div>
-              <input type="range" class="ed-vol" id="edVol" min="0" max="1" step="0.01" title="Preview volume (only here — not the export)">
+              <div class="ed-meter" id="edMeter" title="Loudness (LUFS, short-term). The export is levelled to the target when Loudness is on."><div class="ed-meter-bar"><div class="ed-meter-fill" id="edMeterFill"></div><div class="ed-meter-tgt" id="edMeterTgt"></div></div><span id="edMeterTxt">-- LUFS</span></div>
+              <input type="range" class="ed-vol" id="edVol" min="0" max="1" step="0.01" title="Preview volume (only here, not in the export)">
               <button class="ed-ico-btn" id="edPrevRender" title="Render preview: a smooth, exact render of 10 s around the playhead (or the selection)">${svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z" fill="currentColor"/>')}</button>
               <button class="ed-ico-btn" id="edMore" title="Preview options">${svg('<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>')}</button>
             </div>
@@ -590,7 +590,7 @@
         + `<button class="gal-btn" data-pick="video" title="Add a video file from anywhere">${ICO.film}<span>Video</span></button>`
         + `<button class="gal-btn" data-add-text title="Add a text title at the playhead (T)"><b style="font-size:14px">T</b><span>Text</span></button>`
         + `<button class="gal-btn" data-add-cap title="Add captions (auto-captions when available)">${ICO.cc}<span>Captions</span></button></div>`
-        + (used.size ? `<div class="ed-media-list">` + [...used].map(([p, k]) => `<div class="ed-media" draggable="true" data-path="${esc(p)}" data-kind="${k}" title="${esc(p)} — click to add, or drag onto the timeline"><span class="ed-media-ico">${k === "audio" ? ICO.note : k === "image" ? svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>') : ICO.film}</span><span class="ed-media-n">${esc(E.fileName(p))}</span></div>`).join("") + `</div>`
+        + (used.size ? `<div class="ed-media-list">` + [...used].map(([p, k]) => `<div class="ed-media" draggable="true" data-path="${esc(p)}" data-kind="${k}" title="${esc(p)}&#10;Click to add, or drag onto the timeline"><span class="ed-media-ico">${k === "audio" ? ICO.note : k === "image" ? svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>') : ICO.film}</span><span class="ed-media-n">${esc(E.fileName(p))}</span></div>`).join("") + `</div>`
           : `<div class="ed-bin-empty">Photos, music and videos you add show up here.</div>`);
       $$("[data-pick]", box).forEach(b => b.addEventListener("click", () => E.native ? E.bridge().EditorPickMedia(b.dataset.pick) : E.toast("Media", "Needs the app")));
       $("[data-add-text]", box).addEventListener("click", () => E.addText());
@@ -642,7 +642,7 @@
   }
   function newProjectDialog() {
     let preset = "21:9";
-    const ov = modal("New project", `<div class="confirm-body">Pick the shape of the video. You can change it later — the layout follows.</div>`
+    const ov = modal("New project", `<div class="confirm-body">Pick the shape of the video. You can change it later and the layout follows.</div>`
       + `<div class="exp-seg ed-np-seg">${PRESETS.map(p => `<button class="share-opt${p === preset ? " on" : ""}" data-p="${p}">${p}<small>${({ "21:9": "Ultrawide", "16:9": "Widescreen", "4:3": "Classic", "9:16": "Phone", "1:1": "Square" })[p]}</small></button>`).join("")}</div>`
       + `<label class="ed-form-row">Name <input class="ed-in" id="edNpName" placeholder="Project" maxlength="80"></label>`,
       [["Cancel", "", null], ["Create", "primary", (ov) => { E.call("EditorNewProject", preset, $("#edNpName", ov).value.trim()).then(() => { renderBin(); setTimeout(() => tl.fit(false), 30); }); }]]);
@@ -985,9 +985,9 @@
     const lo = E.P && E.P.output && E.P.output.loudness, target = lo && lo.on ? (+lo.lufs || -14) : null;
     const pct = (v) => Math.max(0, Math.min(100, (v + 40) / 40 * 100));   // -40 .. 0 LUFS
     if (tgt) { tgt.hidden = target == null; if (target != null) tgt.style.left = pct(target) + "%"; }
-    if (!l) { fill.style.width = "0%"; txt.textContent = "— LUFS"; fill.className = "ed-meter-fill"; return; }
+    if (!l) { fill.style.width = "0%"; txt.textContent = "-- LUFS"; fill.className = "ed-meter-fill"; return; }
     fill.style.width = pct(l.m) + "%";
-    txt.textContent = (l.s > -69 ? l.s.toFixed(1) : "—") + " LUFS";
+    txt.textContent = (l.s > -69 ? l.s.toFixed(1) : "--") + " LUFS";
     fill.className = "ed-meter-fill" + (l.m > -6 ? " hot" : target != null && Math.abs(l.s - target) <= 2 ? " ok" : "");
   }
   /** A drag on a splitter: rAF-batched moves (one layout per frame), capture, a "dragging" class while it lasts. */
@@ -1221,7 +1221,7 @@
     if (k === "video" && it.clip && SC && (!it.name || it.name === stem)) { const l = clipLines({ name: it.clip }); title = l.title; sub = [l.kind, l.meta].filter(Boolean).join(" · "); full = it.clip; }
     else { title = k === "video" ? (it.name || E.fileName(it.src)) : k === "image" ? E.fileName(it.src) : "Text"; full = it.src || ""; }
     let h = `<div class="ed-insp-h"${full ? ` title="${esc(full)}"` : ""}><span class="ed-kind ${k}">${k === "video" ? "Clip" : k === "image" ? "Photo" : "Text"}</span><span class="ed-insp-t"><span>${esc(title || "")}</span>${sub ? `<span class="ed-insp-sub">${esc(sub)}</span>` : ""}</span></div>`;
-    if (V === "phone") h += `<div class="ed-note">Editing the <b>phone version</b> — position and crop changes here only affect the 9:16 export.</div>`;
+    if (V === "phone") h += `<div class="ed-note">Editing the <b>phone version</b>. Position and crop changes here only affect the 9:16 export.</div>`;
     if (k === "text") h += textSection(it);
     h += sec("time", "Timing", timingRows(it));
     if (k === "video") h += speedSection(it);
@@ -1256,7 +1256,7 @@
     const tx = t();
     return sec("text", "Text", `<textarea class="ed-ta" data-b="text.value" rows="3" spellcheck="true" placeholder="Type your text"></textarea>`
       + row("Font", select("text.font", FONTS.map(f => [f, f])))
-      + row("Size", range("text.size", 0.02, 0.3, 0.005), "Relative to the canvas — stays readable in the phone version")
+      + row("Size", range("text.size", 0.02, 0.3, 0.005), "Relative to the canvas, so it stays readable in the phone version")
       + row("Style", `<span class="ed-chips">${chip("text.bold", "<b>B</b>", "Bold")}${chip("text.italic", "<i>I</i>", "Italic")}</span>`)
       + row("Colour", color("text.color"))
       + row("Align", segb("text.align", [["left", "Left"], ["center", "Centre"], ["right", "Right"]]))
@@ -1279,7 +1279,7 @@
     return sec("speed", "Speed", row("Speed", select("speed", [["0.25", "0.25× slow-mo"], ["0.5", "0.5× slow-mo"], ["0.75", "0.75×"], ["1", "1× normal"], ["1.5", "1.5×"], ["2", "2× fast"], ["4", "4× fast"]]), "Changes the clip's length")
       + row("", range("speedr", 0.1, 4, 0.05))
       + row("Smoothing", segb("interp", [["none", "Off", "Repeat frames (sharp)"], ["blend", "Blend", "Blend neighbouring frames"], ["mci", "Motion", "Make in-between frames from motion (slowest export)"]]), "How slow motion fills the frames in between")
-      + `<div class="ed-sub">Speed ramp${ramp.length ? "" : " <span class='ed-hint-inline'>— speed changes over time</span>"}</div>`
+      + `<div class="ed-sub">Speed ramp${ramp.length ? "" : " <span class='ed-hint-inline'>(speed changes over time)</span>"}</div>`
       + (ramp.length ? `<div class="ed-ramp-h"><span>At</span><span>Speed</span><span>Curve</span></div>` + rampRows : "")
       + `<div class="ed-btnrow"><button class="ed-mini" data-act="ramp-add" title="Add a ramp point at the playhead">+ Point at playhead</button><button class="ed-mini" data-act="ramp-slowmid" title="Normal → slow-mo in the middle → normal">Slow-mo moment</button>${ramp.length ? `<button class="ed-mini" data-act="ramp-clear">Clear ramp</button>` : ""}</div>`, !!(it.ramp && it.ramp.length) || (it.speed && it.speed !== 1));
   }
@@ -1346,7 +1346,7 @@
     list.sort((a, b) => a.k.t - b.k.t);
     const name = { box: "Position", crop: "Zoom / pan", opacity: "Opacity" };
     return sec("kf", "Keyframes (zoom / pan)", `<div class="ed-hint">Keyframes animate position, crop (zoom / pan) and opacity. With keyframes on, moving or cropping in the preview sets a keyframe at the playhead.</div>`
-      + `<div class="ed-btnrow"><button class="ed-mini" data-kf-add="box" title="Keyframe the position here (Shift+K)">◆ Position</button><button class="ed-mini" data-kf-add="crop" title="Keyframe the crop here — zoom / pan">◆ Zoom / pan</button><button class="ed-mini" data-kf-add="opacity" title="Keyframe the opacity here">◆ Opacity</button></div>`
+      + `<div class="ed-btnrow"><button class="ed-mini" data-kf-add="box" title="Keyframe the position here (Shift+K)">◆ Position</button><button class="ed-mini" data-kf-add="crop" title="Keyframe the crop here (zoom / pan)">◆ Zoom / pan</button><button class="ed-mini" data-kf-add="opacity" title="Keyframe the opacity here">◆ Opacity</button></div>`
       + `<div class="ed-btnrow"><button class="ed-mini" data-act="zoom-in" title="Slow zoom in over the whole item">Ken Burns zoom in</button><button class="ed-mini" data-act="zoom-punch" title="Quick punch-in at the playhead">Punch in here</button></div>`
       + row("Curve", select("kfEase", EASES), "The curve of the next keyframe you set")
       + (list.length ? `<div class="ed-list">` + list.map(({ p, k }) => `<div class="ed-li${Math.abs(k.t - lt) < 0.02 ? " on" : ""}"><span class="ed-kf-dot ${p}">◆</span><span class="ed-li-t">${E.fmt(it.start + k.t, true)}</span><span class="ed-li-n">${name[p]} · ${esc((EASES.find(e => e[0] === k.ease) || ["", "Linear"])[1])}</span><button class="ed-mini" data-kf-go="${k.t}">Go</button><button class="ed-mini" data-kf-del="${p}|${k.t}">✕</button></div>`).join("") + `</div>` : ""), !!it.kf);
@@ -1375,7 +1375,7 @@
     return sec("phone", "Phone version", (E.hasPhone() ? row("Hide in phone", toggle("ph.hide", "Hide in the phone version"), "Leave this item out of the 9:16 version") : "")
       + `<div class="ed-btnrow">${E.kind(it) === "video" ? `<button class="ed-mini" data-act="phone-two" title="Top half = one crop, bottom half = another crop of this clip (e.g. game + facecam)">Phone layout from two crops</button>` : ""}`
       + `${E.variant === "main" ? `<button class="ed-mini" data-act="phone-edit">Edit in phone preview</button>` : ""}${pvn && (pvn.box || pvn.crop) ? `<button class="ed-mini" data-act="phone-reset">Reset phone layout</button>` : ""}</div>`
-      + (it.phonePair ? `<div class="ed-hint">This is the bottom crop of a phone layout — it only shows in the phone version.</div>` : ""), E.variant === "phone" || !!pvn);
+      + (it.phonePair ? `<div class="ed-hint">This is the bottom crop of a phone layout. It only shows in the phone version.</div>` : ""), E.variant === "phone" || !!pvn);
   }
   function musicPanel(it) {
     const d = it.duck || {};
@@ -1529,7 +1529,7 @@
     return { res, fps, maxFps };
   }
   function openExport() {
-    if (!E.P || E.duration() <= 0) { E.toast("Export", "The project is empty — add a clip first."); return; }
+    if (!E.P || E.duration() <= 0) { E.toast("Export", "The project is empty. Add a clip first."); return; }
     const st = (SC && SC.state.settings && SC.state.settings.editorExport) || {};
     const ch = exportChoices();
     const lo = E.P.output.loudness || { on: true, lufs: -14 };
@@ -1584,15 +1584,15 @@
     pv.pause();
     const j = await E.call("EditorExport", JSON.stringify(opts));
     if (!j || j.error) { E.toast("Export failed", (j && j.error) || "Could not start the export."); return null; }
-    E.toast("Export queued", "Rendering in the background — see the progress pill and the Queue.");
+    E.toast("Export queued", "Rendering in the background. See the progress pill and the Queue.");
     return j;
   }
   let _shareJob = null;
   async function shareToDiscord() {
-    if (!E.P || E.duration() <= 0) { E.toast("Share", "The project is empty — add a clip first."); return; }
+    if (!E.P || E.duration() <= 0) { E.toast("Share", "The project is empty. Add a clip first."); return; }
     const h = Math.min(1080, E.P.canvas.h);
     const j = await runExport({ kind: "share", toLibrary: true, container: "mp4", codec: "h264", height: h, fps: Math.min(60, exportChoices().maxFps) });
-    if (j) { _shareJob = j.id; E.toast("Preparing to share", "Rendering the project first — the Discord share opens when it's ready."); }
+    if (j) { _shareJob = j.id; E.toast("Preparing to share", "Rendering the project first. The Discord share opens when it's ready."); }
   }
   let _jobs = [];
   function onJobs(list) {
@@ -1616,7 +1616,7 @@
     const name = E.fileName(path);
     SC.requestClips();
     let tries = 0;
-    const wait = () => { if (SC.clip(name)) { SC.openSharePopup(name); return; } if (++tries < 40) setTimeout(wait, 250); else E.toast("Share", "The video is in the gallery under Edited — share it from there."); };
+    const wait = () => { if (SC.clip(name)) { SC.openSharePopup(name); return; } if (++tries < 40) setTimeout(wait, 250); else E.toast("Share", "The video is in the gallery under Edited. Share it from there."); };
     setTimeout(wait, 200);
   }
   let _queueEl = null;
@@ -1687,7 +1687,7 @@
     const paint = (info) => {
       const on = !!(info && info.enabled);
       tg.setAttribute("aria-checked", String(on)); if (cfg) cfg.hidden = !on;
-      if (hint) hint.textContent = on && info.url ? "On — Claude Code can connect at " + info.url + " with the token in control.json (Show setup file). Turn off to stop it." : base;
+      if (hint) hint.textContent = on && info.url ? "On. Claude Code can connect at " + info.url + " with the token in control.json (Show setup file). Turn off to stop it." : base;
     };
     paint(E.native ? await E.call("EditorControlInfo") : null);
     tg.addEventListener("click", async () => { const on = tg.getAttribute("aria-checked") !== "true"; const info = await E.call("SetEditorControl", on ? "true" : "false"); paint(info); if (on && info && info.enabled) E.toast("Claude control on", "Listening on " + info.url + " (this PC only)."); });

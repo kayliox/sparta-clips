@@ -60,11 +60,11 @@ namespace SpartaClips
                     else if (ev == "recfail")   Toast(ToastKind.Error,   "Recording failed", JsonField(json, "reason") ?? "Try again in a moment");
                     else if (ev == "trimfail")  Toast(ToastKind.Error,   "Couldn't save the replay", "Try again in a moment");
                     else if (ev == "noreplay")  Toast(ToastKind.Warning, "Nothing to save yet", "Instant replay isn't running");
-                    else if (ev == "replaybroken") Toast(ToastKind.Error, "Instant replay stopped recording", "Restarting it now — it will be ready again in a few seconds");
+                    else if (ev == "replaybroken") Toast(ToastKind.Error, "Instant replay stopped recording", "Restarting it now. It will be ready again in a few seconds");
                     else if (ev == "pinwaiting") Toast(ToastKind.Warning, "Nothing to save yet", "Instant replay is waiting for " + (JsonField(json, "app") ?? "your pinned app") + " to open");
                     else if (ev == "gpusafe") Toast(ToastKind.Warning, "Recording switched to the CPU", "The graphics driver's video encoder failed. Sparta Clips stays off it until Windows restarts");
                     else if (ev == "gpupaused") Toast(ToastKind.Warning, "Instant replay paused", "The graphics driver stopped responding. Retrying in " + (JsonField(json, "minutes") ?? "a few") + " min, or use Retry in the tray menu");
-                    else if (ev == "av1fail")   Toast(ToastKind.Warning, "Saved as H.264", "AV1 conversion failed — your clip is safe");
+                    else if (ev == "av1fail")   Toast(ToastKind.Warning, "Saved as H.264", "AV1 conversion failed, but your clip is safe");
                     else if (ev == "micfail")   Toast(ToastKind.Error,   "Microphone unavailable", "Check Windows microphone privacy settings");
                     else if (ev == "disklow")   Toast(ToastKind.Warning, "Disk almost full", "Recording stopped and saved");
                     else if (ev == "marked")    Toast(ToastKind.Success, "Moment marked", "Bookmark added at this point");
@@ -114,13 +114,13 @@ namespace SpartaClips
             if (Array.Exists(Environment.GetCommandLineArgs(), a => string.Equals(a, "--recovered", StringComparison.OrdinalIgnoreCase)))
             {
                 var t = new System.Windows.Forms.Timer { Interval = 2500 };
-                t.Tick += (s, e) => { t.Stop(); t.Dispose(); Toast(ToastKind.Warning, "Sparta Clips restarted", "It stopped unexpectedly — instant replay is running again"); };
+                t.Tick += (s, e) => { t.Stop(); t.Dispose(); Toast(ToastKind.Warning, "Sparta Clips restarted", "It stopped unexpectedly. Instant replay is running again"); };
                 t.Start();
             }
             if (Array.Exists(Environment.GetCommandLineArgs(), a => string.Equals(a, "--recycled-replay", StringComparison.OrdinalIgnoreCase)))
             {
                 var t = new System.Windows.Forms.Timer { Interval = 2500 };
-                t.Tick += (s, e) => { t.Stop(); t.Dispose(); Toast(ToastKind.Success, "Instant replay is back", "It had stopped recording — Sparta Clips restarted it"); };
+                t.Tick += (s, e) => { t.Stop(); t.Dispose(); Toast(ToastKind.Success, "Instant replay is back", "It had stopped recording, so Sparta Clips restarted it"); };
                 t.Start();
             }
             if (JustUpdated)
@@ -212,7 +212,7 @@ namespace SpartaClips
                     string cur = AppUpdater.VersionText(AppUpdater.Current);
                     if (r == null) { Say("error"); if (report == null) Toast(ToastKind.Warning, "Couldn't check for updates", "Check your connection and try again"); }
                     else if (r.Version <= AppUpdater.Current) { Say("uptodate", AppUpdater.VersionText(r.Version)); if (report == null) Toast(ToastKind.Success, "You're up to date", "Sparta Clips " + cur); }
-                    else if (!AppUpdater.IsInstalledCopy) { Say("dev", AppUpdater.VersionText(r.Version)); if (report == null) Toast(ToastKind.Warning, "Version " + AppUpdater.VersionText(r.Version) + " is out", "This copy isn't installed — get it from GitHub"); }
+                    else if (!AppUpdater.IsInstalledCopy) { Say("dev", AppUpdater.VersionText(r.Version)); if (report == null) Toast(ToastKind.Warning, "Version " + AppUpdater.VersionText(r.Version) + " is out", "This copy isn't installed. Get it from GitHub"); }
                     else { Say("available", AppUpdater.VersionText(r.Version)); UpdatePrompt.ShowFor(r, WindowIsOpen, activate: true); }
                 }
                 catch (Exception ex) { Say("error"); try { DiagLog.Line("UPDATE", "manual check failed: " + ex.Message); } catch { } }
