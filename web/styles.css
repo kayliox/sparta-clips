@@ -526,7 +526,15 @@ body.app-idle .gal-rec-dot,body.app-idle .gal-armed .gal-rec-dot{animation-play-
 .gal-share:hover{border-color:var(--accent);color:var(--accent);transform:scale(1.08)}
 .gal-group{font-size:var(--text-xs);text-transform:uppercase;letter-spacing:.1em;font-weight:650;margin:1.4rem 0 .7rem;color:var(--text-3)}
 .gal-group:first-of-type{margin-top:0}
-.gal-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(calc(230px * var(--gal-scale,1)),1fr));gap:1rem}
+/* Card min width: S (scale .75) ~200 px, M (1) 270 px, L (1.5) ~405 px. The scale used to be size/50, so S was already 345 px. */
+.gal-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%, calc(270px * var(--gal-scale,1))),1fr));gap:1rem}
+/* Small cards: the four tech chips (1440p / 50 FPS / AV1 / 370 MB) stay on one line instead of the size wrapping alone. */
+.gal-card{container-type:inline-size}
+@container (max-width: 250px){
+  .gal-card .gal-tech{gap:.2rem}
+  .gal-card .gal-tech-chip{padding:.08rem .3rem;letter-spacing:.01em}
+  .gal-card .gal-meta{padding:.55rem .6rem .65rem}
+}
 .gal-size{display:inline-flex;align-items:center;gap:.45rem;color:var(--text-3);flex:0 0 auto}
 .gal-size svg{width:15px;height:15px;opacity:.7}
 .gal-size input[type=range]{width:100px;touch-action:none}

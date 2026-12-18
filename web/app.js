@@ -1804,7 +1804,7 @@
       ? sortGroupClips(shown, sortMode).map(g => `<div class="gal-group">${esc(g.label)}</div><div class="gal-grid">${g.items.map(galCardHTML).join("")}</div>`).join("")
       : (filtered && items.length) ? `<div class="gal-empty"><h3>No clips match</h3><p>Nothing fits this game and type together.</p><button class="gal-btn" id="galClearFilters">Show all clips</button></div>`
       : ((_replaySaving || !_clipsLoaded) ? "" : `<div class="gal-empty"><div class="gal-empty-omega">Ω</div><h3>No clips yet</h3><p>Press <b>Save replay</b> in the title bar to grab the last moments — or turn Instant replay off in Settings for a manual <b>Record</b> button. New clips appear here automatically.</p><button class="gal-btn primary" id="galEmptySettings">Open capture settings</button></div>`);
-    host.innerHTML = `<div class="gallery${_galSelecting ? " selecting" : ""}" style="--gal-scale:${(((state.settings.galCardScale | 0) || 100) / 50)}">${header}${saving}${body}</div>`; paintJobPills();   // the rebuilt toolbar shows a running Create-clip job
+    host.innerHTML = `<div class="gallery${_galSelecting ? " selecting" : ""}" style="--gal-scale:${(((state.settings.galCardScale | 0) || 100) / 100)}">${header}${saving}${body}</div>`; paintJobPills();   // the rebuilt toolbar shows a running Create-clip job
     host.scrollTop = prevScroll;
     updateClipRecUI();
     closeCardMenu();
@@ -1816,7 +1816,7 @@
     { const b = $("#galClearFilters"); if (b) b.addEventListener("click", () => { _clipFilter = ""; _clipKindFilter = ""; renderLibrary(); }); }
     host.querySelectorAll(".gal-size .seg-btn").forEach(b => b.addEventListener("click", () => {
       const v = b.dataset.size | 0; state.settings.galCardScale = v; save();
-      const g = host.querySelector(".gallery"); if (g) g.style.setProperty("--gal-scale", v / 50);
+      const g = host.querySelector(".gallery"); if (g) g.style.setProperty("--gal-scale", v / 100);
       host.querySelectorAll(".gal-size .seg-btn").forEach(x => x.classList.toggle("on", x === b));
     }));
     { const b = $("#galOpenBtn"); if (b) b.addEventListener("click", () => clipsNative.openClipsFolder()); }
