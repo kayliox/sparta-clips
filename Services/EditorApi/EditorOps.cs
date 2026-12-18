@@ -16,7 +16,8 @@ namespace SpartaClips
         public static readonly string[] TransitionTypes =
         {
             "fade", "fadeblack", "fadewhite", "wipeleft", "wiperight", "wipeup", "wipedown",
-            "slideleft", "slideright", "slideup", "slidedown", "circleopen", "circleclose", "dissolve", "zoomin"
+            "slideleft", "slideright", "slideup", "slidedown", "circleopen", "circleclose", "dissolve", "zoomin",
+            "flash", "glitch", "whippan"
         };
         public static readonly string[] LayoutPresets =
         {
@@ -51,6 +52,9 @@ namespace SpartaClips
                 case "phone_layout": PhoneLayout(c, op); break;
                 case "add_caption": AddCaption(c, op); break;
                 case "set_captions": SetCaptions(c, op); break;
+                case "freeze_frame": FreezeFrame(c, op); break;
+                case "add_lower_third": AddLowerThird(c, op); break;
+                case "set_look": SetLook(c, op); break;
                 default: throw new ArgumentException("unknown op '" + name + "'");
             }
         }
@@ -97,7 +101,10 @@ namespace SpartaClips
         }
         private static double R(double v) => Math.Round(v, 6);
         private static string Kind(JObject item) => ((string?)item["type"] ?? "video").ToLowerInvariant();
-        private static bool IsVisual(JObject item) => Kind(item) is "video" or "image" or "text";
+        private static bool IsVisual(JObject item) => Kind(item) is "video" or "image" or "text" or "shape" or "region";
+        private static bool IsHold(JObject item) => Kind(item) == "video" && (bool?)item["hold"] == true;
+        /// <summary>Does the item play its source (so its in-point moves with trims and splits)? A freeze frame does not.</summary>
+        private static bool HasSource(JObject item) => Kind(item) == "audio" || (Kind(item) == "video" && !IsHold(item));
         private static string TrackKind(JObject t) => ((string?)t["kind"] ?? "video").ToLowerInvariant();
 
         private static void Touch(EditorProjectStore.OpCtx c, JObject item) { var id = (string?)item["id"]; if (id != null) c.Changed.Add(id); }
@@ -144,7 +151,7 @@ namespace SpartaClips
         /// <summary>Source seconds consumed from the item start to item-local time t (integral of the speed).</summary>
         public static double SourceOffset(JObject item, double t)
         {
-            if (t <= 0) return 0;
+            if (t <= 0 || IsHold(item)) return 0;
             if (!(item["ramp"] is JArray r && r.Count > 0)) return t * SpeedAt(item, 0);
             int n = Math.Clamp((int)Math.Ceiling(t * 240), 8, 20000);
             double h = t / n, sum = 0;
@@ -168,8 +175,7 @@ namespace SpartaClips
         private static double MaxDur(JObject item)
         {
             double srcDur = D(item["srcDur"], 0);
-            string k = Kind(item);
-            if ((k != "video" && k != "audio") || srcDur <= 0) return double.PositiveInfinity;
+            if (!HasSource(item) || srcDur <= 0) return double.PositiveInfinity;
             double left = srcDur - D(item["in"], 0);
             if (left <= 0) return MinDur;
             if (!(item["ramp"] is JArray r && r.Count > 0)) return left / SpeedAt(item, 0);
@@ -261,7 +267,7 @@ namespace SpartaClips
             var it = (JObject)src.DeepClone();
             string kind = Kind(it);
             if (kind == "caption") { AddCaptionObj(c, it, (string?)op["track"] ?? (string?)it["track"]); return; }
-            if (kind != "video" && kind != "image" && kind != "text" && kind != "audio") throw new ArgumentException("item type must be video, image, text or audio");
+            if (kind is not ("video" or "image" or "text" or "audio" or "shape" or "region")) throw new ArgumentException("item type must be video, image, text, shape, region or audio");
             it["type"] = kind;
             string? trackId = (string?)it["track"];
             JObject track;
@@ -276,12 +282,13 @@ namespace SpartaClips
                 throw new ArgumentException(kind + " items go on " + (kind == "audio" ? "audio" : "video") + " tracks, not '" + (string?)track["id"] + "'");
             it["track"] = (string)track["id"]!;
             string id = (string?)it["id"] ?? "";
-            if (id.Length == 0 || IdTaken(c, id)) id = FreshId(c, kind == "audio" ? "m" : kind == "text" ? "t" : "i");
+            if (id.Length == 0 || IdTaken(c, id)) id = FreshId(c, kind switch { "audio" => "m", "text" => "t", "shape" => "s", "region" => "r", _ => "i" });
             it["id"] = id;
-            if (kind != "text" && string.IsNullOrWhiteSpace((string?)it["src"])) throw new ArgumentException("'src' (a file path) is required");
+            bool drawn = kind is "text" or "shape" or "region";   // made here, no file behind it
+            if (!drawn && string.IsNullOrWhiteSpace((string?)it["src"])) throw new ArgumentException("'src' (a file path) is required");
 
             it["start"] = R(Math.Max(0, D(it["start"], 0)));
-            double defDur = kind == "text" ? 4 : kind == "image" ? 5 : D(it["srcDur"], 0) > 0 ? (D(it["srcDur"], 0) - D(it["in"], 0)) / Math.Clamp(D(it["speed"], 1), 0.05, 8) : 5;
+            double defDur = drawn ? 4 : kind == "image" ? 5 : D(it["srcDur"], 0) > 0 ? (D(it["srcDur"], 0) - D(it["in"], 0)) / Math.Clamp(D(it["speed"], 1), 0.05, 8) : 5;
             it["dur"] = R(Math.Max(MinDur, D(it["dur"], defDur)));
             if (kind == "video" || kind == "audio") it["in"] = R(Math.Max(0, D(it["in"], 0)));
             if (kind == "audio")
@@ -290,10 +297,26 @@ namespace SpartaClips
                 if (it["fadeIn"] == null) it["fadeIn"] = 0;
                 if (it["fadeOut"] == null) it["fadeOut"] = 0;
             }
+            else if (kind == "region")
+            {
+                // a blur / pixelate rectangle over what lies below it (no picture of its own)
+                if (it["box"] is not JObject) it["box"] = Rect(0.35, 0.35, 0.3, 0.3);
+                var rg = it["region"] as JObject ?? new JObject();
+                if (rg["mode"] == null) rg["mode"] = "blur";
+                if (rg["amount"] == null) rg["amount"] = (string?)rg["mode"] == "pixelate" ? 24 : 18;
+                it["region"] = rg;
+            }
             else
             {
                 if (it["crop"] is not JObject) it["crop"] = Rect(0, 0, 1, 1);
-                if (it["box"] is not JObject) it["box"] = kind == "text" ? Rect(0.1, 0.72, 0.8, 0.16) : Rect(0, 0, 1, 1);
+                if (it["box"] is not JObject) it["box"] = kind == "text" ? Rect(0.1, 0.72, 0.8, 0.16) : kind == "shape" ? Rect(0.35, 0.3, 0.3, 0.4) : Rect(0, 0, 1, 1);
+                if (kind == "shape")
+                {
+                    if (it["fit"] == null) it["fit"] = "fill";
+                    var sh = it["shape"] as JObject ?? new JObject();
+                    foreach (var p in DefaultShape((string?)sh["kind"] ?? "rect").Properties()) if (sh[p.Name] == null) sh[p.Name] = p.Value.DeepClone();
+                    it["shape"] = sh;
+                }
                 if (it["fit"] == null) it["fit"] = kind == "text" ? "fill" : "contain";
                 if (it["opacity"] == null) it["opacity"] = 1;
                 if (it["fadeIn"] == null) it["fadeIn"] = kind == "text" ? 0.25 : 0;
@@ -326,9 +349,97 @@ namespace SpartaClips
                 double max = MaxDur(it);
                 if ((double)it["dur"]! > max + 1e-6) it["dur"] = R(Math.Max(MinDur, max));
             }
+            ValidateEffects(it);
             Items(c).Add(it);
             c.Created.Add(id); c.Changed.Add(id);
-            c.Label ??= kind == "text" ? "Add text" : kind == "audio" ? "Add music" : kind == "image" ? "Add photo" : "Add clip";
+            c.Label ??= kind switch { "text" => "Add text", "audio" => "Add music", "image" => "Add photo", "shape" => "Add shape", "region" => "Add blur region", _ => "Add clip" };
+        }
+
+        public static JObject DefaultShape(string kind)
+        {
+            kind = (kind ?? "rect").ToLowerInvariant();
+            var o = new JObject
+            {
+                ["kind"] = kind,
+                ["stroke"] = new JObject { ["on"] = true, ["color"] = "#ff3b30", ["width"] = 0.008 },
+                ["fill"] = new JObject { ["on"] = false, ["color"] = "#ff3b30", ["opacity"] = 0.35 },
+                ["draw"] = new JObject { ["on"] = false, ["dur"] = 0.6 },
+            };
+            if (kind == "rect") o["radius"] = 0;
+            if (kind is "line" or "arrow") o["line"] = new JObject { ["x1"] = 0.05, ["y1"] = 0.5, ["x2"] = 0.95, ["y2"] = 0.5 };
+            if (kind == "arrow") o["head"] = 0.035;
+            return o;
+        }
+
+        // ───────────────────────────── effects pack checks ─────────────────────────────
+
+        private static readonly string[] Eases = { "linear", "in", "out", "inout" };
+
+        /// <summary>Rejects effect settings the render engine would not understand (docs/EDITOR_PROJECT.md "Effects").</summary>
+        private static void ValidateEffects(JObject it)
+        {
+            string kind = Kind(it);
+            bool picture = kind is "video" or "image";
+            if (it["anim"] is JToken an && an.Type != JTokenType.Null)
+            {
+                if (an is not JObject ao) throw new ArgumentException("'anim' must be an object {in, out}");
+                if (kind is "audio" or "region") throw new ArgumentException("animations go on clips, photos, text and shapes");
+                foreach (var side in new[] { "in", "out" })
+                {
+                    if (ao[side] is not JToken a || a.Type == JTokenType.Null) continue;
+                    if (a is not JObject a1) throw new ArgumentException("'anim." + side + "' must be an object {type, dur, ease}");
+                    string type = ((string?)a1["type"] ?? "").ToLowerInvariant();
+                    if (!EditorEffects.AnimTypes.Contains(type)) throw new ArgumentException("unknown animation '" + type + "' (one of: " + string.Join(", ", EditorEffects.AnimTypes) + ")");
+                    if (type == "typewriter" && kind != "text") throw new ArgumentException("the typewriter animation is for text items");
+                    string ease = ((string?)a1["ease"] ?? "out").ToLowerInvariant();
+                    if (!Eases.Contains(ease)) throw new ArgumentException("'ease' must be linear, in, out or inout");
+                    a1["type"] = type;
+                    if (a1["dur"] != null) a1["dur"] = R(Math.Clamp(D(a1["dur"], 0.5), 0.05, 10));
+                }
+            }
+            if (it["fx"] is JToken fxt && fxt.Type != JTokenType.Null)
+            {
+                if (fxt is not JArray fx) throw new ArgumentException("'fx' must be a list of effects");
+                if (!picture) throw new ArgumentException("camera effects (shake, punch, flash) go on clips and photos");
+                foreach (var f in fx)
+                {
+                    if (f is not JObject fo) throw new ArgumentException("each effect in 'fx' must be an object {type, t, dur}");
+                    string type = ((string?)fo["type"] ?? "").ToLowerInvariant();
+                    if (!EditorEffects.FxTypes.Contains(type)) throw new ArgumentException("unknown effect '" + type + "' (one of: " + string.Join(", ", EditorEffects.FxTypes) + ")");
+                    fo["type"] = type;
+                    fo["t"] = R(D(fo["t"], 0));   // item-local; below 0 = cut off by a trim, the rest still plays
+                }
+            }
+            if (it["color"] is JToken ct && ct.Type != JTokenType.Null)
+            {
+                if (ct is not JObject co) throw new ArgumentException("'color' must be an object {brightness, contrast, saturation, warmth, vignette}");
+                if (!picture) throw new ArgumentException("colour goes on clips and photos");
+                string? look = (string?)co["look"];
+                if (!string.IsNullOrEmpty(look) && look != "custom" && !EditorEffects.Looks.ContainsKey(look)) throw new ArgumentException("unknown look '" + look + "' (one of: " + string.Join(", ", EditorEffects.Looks.Keys) + ")");
+            }
+            if (it["hold"] != null && it["hold"]!.Type != JTokenType.Null && kind != "video") throw new ArgumentException("'hold' (a freeze frame) is for clips");
+            if (kind == "shape")
+            {
+                if (it["shape"] is not JObject so) throw new ArgumentException("'shape' must be an object");
+                string sk = ((string?)so["kind"] ?? "rect").ToLowerInvariant();
+                if (!EditorEffects.ShapeKinds.Contains(sk)) throw new ArgumentException("unknown shape '" + sk + "' (one of: " + string.Join(", ", EditorEffects.ShapeKinds) + ")");
+                so["kind"] = sk;
+                if (sk is "line" or "arrow" && so["line"] is not JObject) so["line"] = DefaultShape(sk)["line"]!.DeepClone();
+            }
+            if (kind == "region")
+            {
+                var rg = it["region"] as JObject ?? throw new ArgumentException("'region' must be an object {mode, amount}");
+                string mode = ((string?)rg["mode"] ?? "blur").ToLowerInvariant();
+                if (mode is not ("blur" or "pixelate")) throw new ArgumentException("'region.mode' must be blur or pixelate");
+                rg["mode"] = mode;
+                rg["amount"] = R(Math.Clamp(D(rg["amount"], mode == "pixelate" ? 24 : 18), 1, 200));
+            }
+            if (kind == "text" && it["text"]?["counter"] is JObject cn)
+            {
+                string mode = ((string?)cn["mode"] ?? "markers").ToLowerInvariant();
+                if (mode is not ("markers" or "keys")) throw new ArgumentException("'counter.mode' must be markers or keys");
+                if (cn["keys"] != null && cn["keys"]!.Type != JTokenType.Null && cn["keys"] is not JArray) throw new ArgumentException("'counter.keys' must be a list of {t, v, ease}");
+            }
         }
 
         public static JObject DefaultTextStyle() => new JObject
@@ -354,7 +465,10 @@ namespace SpartaClips
             }
             else set.Remove("track");
             if (set["trans"] is JObject tr && tr["type"] != null && !TransitionTypes.Contains((string?)tr["type"])) throw new ArgumentException("unknown transition '" + (string?)tr["type"] + "'");
+            if (set["trans"] is JObject && Kind(it) == "region") throw new ArgumentException("transitions go on video, photo, text or shape items");
             Merge(it, set);
+            ValidateEffects(it);
+            if (it["hold"]?.Type == JTokenType.Boolean && (bool?)it["hold"] == false) it.Remove("hold");
             if (it["start"] != null) it["start"] = R(Math.Max(0, D(it["start"], 0)));
             if (it["dur"] != null) it["dur"] = R(Math.Max(MinDur, D(it["dur"], 1)));
             if (it["speed"] != null) it["speed"] = Math.Clamp(D(it["speed"], 1), 0.1, 4);
@@ -382,8 +496,7 @@ namespace SpartaClips
             string edge = ((string?)op["edge"] ?? "").ToLowerInvariant();
             double t = Need(op, "t");
             double start = D(it["start"], 0), dur = D(it["dur"], 1), end = start + dur;
-            string k = Kind(it);
-            bool hasSrc = k == "video" || k == "audio";
+            bool hasSrc = HasSource(it);
             if (edge == "start" || edge == "in")
             {
                 t = Math.Min(t, end - MinDur);
@@ -433,6 +546,20 @@ namespace SpartaClips
             }
             if (it["words"] is JArray words)
                 foreach (var w in words.OfType<JObject>()) w["t"] = R(D(w["t"], 0) + by);
+            // camera effects keep their place in the picture; one that now starts before the item start is cut
+            if (it["fx"] is JArray fx)
+            {
+                foreach (var f in fx.OfType<JObject>().ToList())
+                {
+                    string type = ((string?)f["type"] ?? "").ToLowerInvariant();
+                    double t0 = D(f["t"], 0) + by, dur = D(f["dur"], type == "punch" ? 0.6 : type == "flash" ? 0.35 : 1);
+                    if (t0 + dur <= 1e-6) { f.Remove(); continue; }
+                    f["t"] = R(t0);
+                }
+                if (fx.Count == 0) it.Remove("fx");
+            }
+            if (it["text"]?["counter"]?["keys"] is JArray ck)
+                foreach (var k in ck.OfType<JObject>()) k["t"] = R(D(k["t"], 0) + by);
         }
         private static void DropKeysAfter(JObject it, double dur)
         {
@@ -440,6 +567,11 @@ namespace SpartaClips
                 foreach (var prop in KfProps)
                     if (kf[prop] is JArray arr) foreach (var k in arr.OfType<JObject>().Where(k => D(k["t"], 0) > dur + 1e-6).ToList()) k.Remove();
             if (it["ramp"] is JArray ramp) foreach (var k in ramp.OfType<JObject>().Where(k => D(k["t"], 0) > dur + 1e-6).ToList()) k.Remove();
+            if (it["fx"] is JArray fx)
+            {
+                foreach (var f in fx.OfType<JObject>().Where(f => D(f["t"], 0) >= dur - 1e-6).ToList()) f.Remove();
+                if (fx.Count == 0) it.Remove("fx");
+            }
         }
 
         private static void SplitItem(EditorProjectStore.OpCtx c, JObject op)
@@ -454,14 +586,22 @@ namespace SpartaClips
             right["id"] = newId;
             right["start"] = R(t);
             right["dur"] = R(dur - local);
-            string k = Kind(it);
-            if (k == "video" || k == "audio") right["in"] = R(D(it["in"], 0) + SourceOffset(it, local));
+            if (HasSource(it)) right["in"] = R(D(it["in"], 0) + SourceOffset(it, local));
             right.Remove("trans");
             right["fadeIn"] = 0;
             ShiftKeys(right, -local);
             it["dur"] = R(local);
             it["fadeOut"] = 0;
             DropKeysAfter(it, local);
+            // the in-animation stays with the left half, the out-animation with the right; a shape is drawn on once
+            if (it["anim"] is JObject la) { la.Remove("out"); if (!la.HasValues) it.Remove("anim"); }
+            if (right["anim"] is JObject ra) { ra.Remove("in"); if (!ra.HasValues) right.Remove("anim"); }
+            if (right["shape"]?["draw"] is JObject rd) rd["on"] = false;
+            if (right["text"]?["counter"] is JObject rc && ((string?)rc["mode"] ?? "markers") == "markers")
+            {   // a marker counter goes on from the value it had reached
+                int n = (c.P["markers"] as JArray)?.OfType<JObject>().Count(m => D(m["t"], double.NaN) >= start - 1e-6 && D(m["t"], double.NaN) < t - 1e-6) ?? 0;
+                if (n > 0) rc["from"] = R(D(rc["from"], 0) + D(rc["step"], 1) * n);
+            }
             if (it["words"] is JArray words)
             {   // a caption cue: words go with the half they are in
                 var lw = new JArray(); var rw = new JArray();
@@ -509,7 +649,7 @@ namespace SpartaClips
         private static void SetTransition(EditorProjectStore.OpCtx c, JObject op)
         {
             var (it, _, cap) = Find(c, (string?)op["id"]);
-            if (cap != null || !IsVisual(it)) throw new ArgumentException("transitions go on video, photo or text items");
+            if (cap != null || !IsVisual(it) || Kind(it) == "region") throw new ArgumentException("transitions go on video, photo, text or shape items");
             string? type = (string?)op["type"];
             if (string.IsNullOrEmpty(type) || type == "none")
             {
@@ -558,13 +698,171 @@ namespace SpartaClips
             JObject? best = null; double bestEnd = double.NegativeInfinity;
             foreach (var o in Items(c).OfType<JObject>())
             {
-                if (o == it || (string?)o["track"] != (string?)it["track"] || !IsVisual(o)) continue;
+                if (o == it || (string?)o["track"] != (string?)it["track"] || !IsVisual(o) || Kind(o) == "region") continue;
                 double os = D(o["start"], 0), oe = os + D(o["dur"], 0);
                 if (os >= s) continue;
                 if (oe > s + Math.Max(tr, 0) + 0.02) continue;   // still running past B's head: not B's predecessor
                 if (oe > bestEnd) { best = o; bestEnd = oe; }
             }
             return best;
+        }
+
+        // ───────────────────────────── effects pack ops ─────────────────────────────
+
+        /// <summary>A keyframed rect / number at item-local t, as the render engine evaluates it (null = no keys).</summary>
+        private static double[]? KfValue(JObject it, string prop, double t)
+        {
+            if (it["kf"]?[prop] is not JArray arr || arr.Count == 0) return null;
+            string[] f = prop == "opacity" ? new[] { "v" } : new[] { "x", "y", "w", "h" };
+            var keys = arr.OfType<JObject>().Select((k, i) => (t: Math.Max(0, D(k["t"], 0)), i, v: f.Select(n => D(k[n], 0)).ToArray(), e: (string?)k["ease"] ?? "linear"))
+                          .OrderBy(k => k.t).ThenBy(k => k.i).ToList();
+            if (keys.Count == 0) return null;
+            if (t <= keys[0].t) return keys[0].v;
+            for (int i = 0; i + 1 < keys.Count; i++)
+            {
+                var a = keys[i]; var b = keys[i + 1];
+                if (t >= b.t) continue;
+                double span = b.t - a.t;
+                if (span <= 1e-9) return b.v;
+                double e = Ease(a.e, (t - a.t) / span);
+                return a.v.Zip(b.v, (x, y) => x + (y - x) * e).ToArray();
+            }
+            return keys[^1].v;
+        }
+
+        /// <summary>freeze_frame {id, t, hold}: the clip stops on the frame at timeline time t for hold seconds, then
+        /// plays on. The clip is split at t, a freeze frame item (hold: true) goes in between, and what follows on the
+        /// same track moves later by hold (ripple "all": every track, markers and captions too).</summary>
+        private static void FreezeFrame(EditorProjectStore.OpCtx c, JObject op)
+        {
+            var (it, owner, cap) = Find(c, (string?)op["id"]);
+            if (cap != null || Kind(it) != "video" || IsHold(it)) throw new ArgumentException("freeze frames go on clips");
+            double t = Need(op, "t"), hold = Math.Clamp(D(op["hold"], 2), 0.1, 60);
+            double start = D(it["start"], 0), dur = D(it["dur"], 1), end = start + dur;
+            if (t < start - 1e-6 || t > end - MinDur) throw new ArgumentException("'t' must be inside the clip");
+            t = Math.Max(start, t);
+            string ripple = ((string?)op["ripple"] ?? "track").ToLowerInvariant();
+            if (ripple is not ("track" or "all")) throw new ArgumentException("'ripple' must be track or all");
+            double local = t - start;
+            string trackId = (string?)it["track"] ?? "";
+
+            // ripple first (the clip and the new pieces are placed after)
+            var moving = new List<JObject>();
+            foreach (var o in Items(c).OfType<JObject>())
+                if (o != it && D(o["start"], 0) >= t - 1e-6 && (ripple == "all" || (string?)o["track"] == trackId)) moving.Add(o);
+            foreach (var o in moving) { o["start"] = R(D(o["start"], 0) + hold); Touch(c, o); }
+            if (ripple == "all")
+            {
+                foreach (var m in Markers(c).OfType<JObject>()) if (D(m["t"], 0) >= t - 1e-6) m["t"] = R(D(m["t"], 0) + hold);
+                foreach (var tr in Tracks(c).OfType<JObject>().Where(x => TrackKind(x) == "captions"))
+                    if (tr["items"] is JArray cues) foreach (var q in cues.OfType<JObject>()) if (D(q["start"], 0) >= t - 1e-6) q["start"] = R(D(q["start"], 0) + hold);
+                c.Changed.Add("markers");
+            }
+
+            // the frozen picture: the clip's frame and look at t, standing still
+            var frozen = (JObject)it.DeepClone();
+            string fid = FreshId(c, "i");
+            frozen["id"] = fid;
+            frozen["start"] = R(t);
+            frozen["dur"] = R(hold);
+            frozen["in"] = R(D(it["in"], 0) + SourceOffset(it, local));
+            frozen["hold"] = true;
+            foreach (var k in new[] { "trans", "ramp", "kf", "fx", "anim" }) frozen.Remove(k);
+            frozen["speed"] = 1; frozen["fadeIn"] = 0; frozen["fadeOut"] = 0;
+            if (KfValue(it, "box", local) is double[] bx) frozen["box"] = Rect(bx[0], bx[1], bx[2], bx[3]);
+            if (KfValue(it, "crop", local) is double[] cr) frozen["crop"] = Rect(cr[0], cr[1], cr[2], cr[3]);
+            if (KfValue(it, "opacity", local) is double[] opv) frozen["opacity"] = R(Math.Clamp(opv[0], 0, 1));
+            frozen["audio"] = new JObject { ["game"] = new JObject { ["on"] = false, ["vol"] = 1 }, ["mic"] = new JObject { ["on"] = false, ["vol"] = 1 }, ["chat"] = new JObject { ["on"] = false, ["vol"] = 1 } };
+
+            int at = owner.IndexOf(it) + 1;
+            if (local > MinDur)
+            {
+                // split: the right half plays on after the freeze
+                var right = (JObject)it.DeepClone();
+                string rid = FreshId(c, "i");
+                right["id"] = rid;
+                right["start"] = R(t + hold);
+                right["dur"] = R(dur - local);
+                right["in"] = R(D(it["in"], 0) + SourceOffset(it, local));
+                right.Remove("trans");
+                right["fadeIn"] = 0;
+                ShiftKeys(right, -local);
+                if (right["anim"] is JObject ra) { ra.Remove("in"); if (!ra.HasValues) right.Remove("anim"); }
+                it["dur"] = R(local);
+                it["fadeOut"] = 0;
+                DropKeysAfter(it, local);
+                if (it["anim"] is JObject la) { la.Remove("out"); if (!la.HasValues) it.Remove("anim"); }
+                owner.Insert(at, frozen);
+                owner.Insert(at + 1, right);
+                c.Created.Add(rid); c.Changed.Add(rid);
+            }
+            else
+            {
+                // the freeze goes in front of the clip, which moves later
+                it["start"] = R(t + hold);
+                it.Remove("trans");
+                owner.Insert(at - 1, frozen);
+            }
+            Touch(c, it);
+            c.Created.Add(fid); c.Changed.Add(fid);
+            c.Label ??= "Freeze frame";
+        }
+
+        /// <summary>add_lower_third {title, sub, start, dur, track, accent, color}: a name / title strip at the bottom
+        /// left (a text item with a smaller second line, an accent bar and a slide-in), editable like any text.</summary>
+        private static void AddLowerThird(EditorProjectStore.OpCtx c, JObject op)
+        {
+            var text = DefaultTextStyle();
+            text["value"] = (string?)op["title"] ?? "Player name";
+            text["sub"] = (string?)op["sub"] ?? "Clutch of the night";
+            text["accent"] = (string?)op["accent"] ?? "#ff3b30";
+            text["align"] = "left"; text["size"] = 0.06; text["subSize"] = 0.034;
+            text["subColor"] = "#d9d9de";
+            text["outline"] = new JObject { ["on"] = false, ["color"] = "#000000", ["width"] = 0.1 };
+            text["shadow"] = new JObject { ["on"] = true, ["color"] = "#000000", ["blur"] = 0.3, ["x"] = 0.02, ["y"] = 0.04, ["opacity"] = 0.5 };
+            text["bg"] = new JObject { ["on"] = true, ["color"] = "#101014", ["opacity"] = 0.72, ["pad"] = 0.35, ["radius"] = 0.12 };
+            if (op["color"] != null) text["color"] = (string?)op["color"];
+            if (op["text"] is JObject extra) Merge(text, extra);
+            var item = new JObject
+            {
+                ["type"] = "text",
+                ["start"] = D(op["start"], 0),
+                ["dur"] = D(op["dur"], 5),
+                ["box"] = Rect(0.04, 0.72, 0.56, 0.2),
+                ["fadeIn"] = 0, ["fadeOut"] = 0,
+                ["text"] = text,
+                ["anim"] = new JObject
+                {
+                    ["in"] = new JObject { ["type"] = "slideright", ["dur"] = 0.5, ["ease"] = "out" },
+                    ["out"] = new JObject { ["type"] = "fade", ["dur"] = 0.4, ["ease"] = "out" },
+                },
+            };
+            if (op["track"] != null) item["track"] = op["track"]!.DeepClone();
+            if (op["box"] is JObject b) item["box"] = b.DeepClone();
+            c.Label ??= "Add lower third";
+            AddItem(c, new JObject { ["item"] = item });
+        }
+
+        /// <summary>set_look {id | ids, look}: a colour look (vivid, cinematic, warm, cold, bw) on clips and photos; "none"
+        /// takes the colour off.</summary>
+        private static void SetLook(EditorProjectStore.OpCtx c, JObject op)
+        {
+            var ids = (op["ids"] as JArray)?.Select(x => (string?)x).ToList() ?? new List<string?> { (string?)op["id"] };
+            string look = ((string?)op["look"] ?? "").ToLowerInvariant();
+            if (look != "none" && !EditorEffects.Looks.ContainsKey(look)) throw new ArgumentException("unknown look '" + look + "' (one of: none, " + string.Join(", ", EditorEffects.Looks.Keys) + ")");
+            foreach (var id in ids)
+            {
+                var (it, _, cap) = Find(c, id);
+                if (cap != null || Kind(it) is not ("video" or "image")) throw new ArgumentException("looks go on clips and photos");
+                if (look == "none") it.Remove("color");
+                else
+                {
+                    var (b, ct, s, w, v) = EditorEffects.Looks[look];
+                    it["color"] = new JObject { ["look"] = look, ["brightness"] = b, ["contrast"] = ct, ["saturation"] = s, ["warmth"] = w, ["vignette"] = v };
+                }
+                Touch(c, it);
+            }
+            c.Label ??= look == "none" ? "Remove look" : "Look: " + look;
         }
 
         private static void Layout(EditorProjectStore.OpCtx c, JObject op)
@@ -595,11 +893,12 @@ namespace SpartaClips
                     "pip-bl" => (m, 1 - m - pip, pip, pip, "contain"),
                     _ => (1 - m - pip, 1 - m - pip, pip, pip, "contain"),
                 };
-                if (Kind(it) == "text") r.fit = "fill";
+                bool drawnItem = Kind(it) is "text" or "shape" or "region";
+                if (drawnItem) r.fit = "fill";
                 if (string.IsNullOrEmpty(variant) || variant == "main")
                 {
                     it["box"] = Rect(r.x, r.y, r.w, r.h);
-                    if (Kind(it) != "text") it["fit"] = r.fit;
+                    if (!drawnItem) it["fit"] = r.fit;
                     if (it["kf"] is JObject kf) kf.Remove("box");
                 }
                 else

@@ -87,7 +87,7 @@ namespace SpartaClips
             {
                 if (((string?)op["op"] ?? "").ToLowerInvariant() != "add_item" || op["item"] is not JObject it) continue;
                 string type = ((string?)it["type"] ?? "").ToLowerInvariant();
-                if (type == "text" || type == "caption") continue;
+                if (type is "text" or "caption" or "shape" or "region") continue;
                 string? src = (string?)it["src"];
                 string? clip = (string?)it["clip"];
                 if (string.IsNullOrWhiteSpace(src) && !string.IsNullOrWhiteSpace(clip))

@@ -18,9 +18,10 @@ namespace SpartaClips
         private const string OpsHelp =
             "ops: array of operations applied as ONE undo step (all or nothing). Times in seconds, rects {x,y,w,h} as 0..1 fractions. " +
             "add_track {track:{kind:'video'|'audio'|'captions', name?}, index?} | update_track {id, set:{name, muted, hidden, solo, locked}} | delete_track {id} | move_track {id, index} | " +
-            "add_item {item:{type:'video'|'image'|'text'|'audio', clip?:'<library clip name>' or src:'<path>', track, start, dur?, in?, ...}} | " +
+            "add_item {item:{type:'video'|'image'|'text'|'shape'|'region'|'audio', clip?:'<library clip name>' or src:'<path>', track, start, dur?, in?, ...}} | " +
             "update_item {id, set:{...any item field; null removes}} | move_item {id, start?, track?} | trim_item {id, edge:'start'|'end', t} | split_item {id, t} | " +
-            "delete_items {ids} | duplicate_items {ids, offset?, track?} | set_transition {id, type:'fade'|'fadeblack'|'fadewhite'|'wipeleft'|'wiperight'|'wipeup'|'wipedown'|'slideleft'|'slideright'|'slideup'|'slidedown'|'circleopen'|'circleclose'|'dissolve'|'zoomin'|'none', dur} | " +
+            "delete_items {ids} | duplicate_items {ids, offset?, track?} | set_transition {id, type:'fade'|'fadeblack'|'fadewhite'|'wipeleft'|'wiperight'|'wipeup'|'wipedown'|'slideleft'|'slideright'|'slideup'|'slidedown'|'circleopen'|'circleclose'|'dissolve'|'zoomin'|'flash'|'glitch'|'whippan'|'none', dur} | " +
+            "freeze_frame {id, t, hold?, ripple?:'track'|'all'} | add_lower_third {title, sub?, start, dur?, track?, accent?} | set_look {id|ids, look:'vivid'|'cinematic'|'warm'|'cold'|'bw'|'none'} | " +
             "layout {ids, preset:'full'|'left'|'right'|'top'|'bottom'|'side'|'stack'|'grid'|'pip-tl'|'pip-tr'|'pip-bl'|'pip-br'|'center', variant?:'phone'} | " +
             "set_canvas {preset:'21:9'|'16:9'|'4:3'|'9:16'|'1:1', h?, fps?, bg?} | set_project {set:{name, output:{loudness:{on,lufs}, phone:{mode:'crop'|'blur'}}}} | " +
             "add_marker {t, label?, color?} | update_marker {id, set} | delete_marker {id} | " +
@@ -29,7 +30,12 @@ namespace SpartaClips
             "Item fields: crop (part of the source), box (place on the canvas), fit 'contain'|'cover'|'fill', opacity, fadeIn, fadeOut, speed (0.1-4), " +
             "ramp [{t,v,ease}], kf {box|crop:[{t,x,y,w,h,ease}], opacity:[{t,v,ease}]}, variants {phone:{box,crop,hidden}}, " +
             "audio {game|mic|chat:{on, vol}} on video items, vol/fadeIn/fadeOut/duck {on, by:['mic','chat','game'], db, attack, release} on audio items, " +
-            "text {value, font, size (fraction of the canvas short side), bold, italic, color, align, valign, outline:{on,color,width}, shadow:{on,...}, bg:{on,color,opacity}} on text items.";
+            "text {value, font, size (fraction of the canvas short side), bold, italic, color, align, valign, outline:{on,color,width}, shadow:{on,...}, bg:{on,color,opacity}, " +
+            "sub, subSize, subColor, accent (lower third), counter:{on, mode:'markers'|'keys', from, step, decimals, keys:[{t,v,ease}]} (the value replaces {n})} on text items. " +
+            "Effects: anim {in|out:{type:'fade'|'pop'|'scale'|'slideleft'|'slideright'|'slideup'|'slidedown'|'bounce'|'typewriter', dur, ease}} on visual items; " +
+            "fx [{type:'shake'|'punch'|'flash', t (item-local), dur, amount, speed?, color?}] and color {brightness, contrast, saturation, warmth, vignette, look?} on video / image items; " +
+            "hold:true makes a video item a freeze frame of its in-point; shape {kind:'rect'|'ellipse'|'line'|'arrow', stroke:{on,color,width}, fill:{on,color,opacity}, radius, line:{x1,y1,x2,y2}, head, draw:{on,dur}} on shape items; " +
+            "region {mode:'blur'|'pixelate', amount} on region items (it changes what is below its box; keyframe the box to follow something). See docs/EDITOR_PROJECT.md \"Effects\".";
 
         public static JArray List()
         {
