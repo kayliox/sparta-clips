@@ -16,6 +16,10 @@ polished and precise ("truly feel like I have the control"). Render engine + pro
 3. **Zoom.** **Ctrl + mouse wheel zooms the timeline around the cursor** (smooth, animated), plain wheel scrolls in
    time, Shift+wheel scrolls tracks. "Fit" button and a zoom slider. Ruler adapts its ticks to the zoom (frames when
    zoomed in far). Same feel as the clip page's timeline zoom (web/app.js, `zoomTlAround`, `setTlView`).
+   Navigation: a left-drag on empty track space pans (a flick glides on), Space+drag pans from anywhere, middle-drag
+   pans, Shift+drag draws a selection box. Dragging the ruler or the playhead scrubs; holding still about 350 ms zooms
+   in around the playhead (a tooltip shows the time and frame), moving the mouse lower gives finer steps, the view
+   scrolls at the edges, and on release the zoom eases back with the new position kept.
 4. **Canvas / frame presets.** Project frame: **21:9 (default: the user's clips are 21:9, e.g. 3440x1440)**, 16:9,
    4:3, **9:16 phone (social media)**, 1:1. Output sizes per preset (e.g. 21:9 = 2560x1080 or 3440x1440, 16:9 =
    1920x1080, 9:16 = 1080x1920). Changing the preset keeps every item's relative layout.
@@ -23,6 +27,9 @@ polished and precise ("truly feel like I have the control"). Render engine + pro
    (Shift = keep aspect), with alignment guides and snapping to the frame centre, thirds and edges ("autogrid").
    Layout presets for selected items: full frame, left half, right half, top/bottom half, 2x2 grid, PiP in each corner.
    Side by side = two clips on two tracks with left/right half boxes.
+   Ctrl+drag on a video or photo moves the picture inside its box (the crop pans, the box stays); the wheel over a
+   box zooms its picture around the mouse. A clip that fills the phone frame pans with a plain drag. One gesture is one
+   undo step.
 6. **Crop.** Crop each clip (drag handles on the source frame or numeric), with aspect presets (free, 21:9, 16:9, 4:3,
    9:16, 1:1). Fit mode contain / cover / stretch.
 7. **Audio per clip.** Toggle and volume for game audio, mic track and chat track separately (the clip's

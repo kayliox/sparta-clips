@@ -686,14 +686,16 @@
       pv.cropEdit = null;
       r = g.auto === "cover" || g.auto === "blur" ? { x: 0, y: 0, w: W, h: H } : { x: g.box.x * W, y: g.box.y * H, w: g.box.w * W, h: g.box.h * H };
     }
-    const sig = [it.id, crop, Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h), W, H, g.auto].join("|");
+    const sig = [it.id, crop, Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h), W, H, g.auto, _viewHint].join("|");
     if (sig === _ovSig) return;
     _ovSig = sig;
     const hs = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
     ov.innerHTML = (crop ? `<div class="ed-crop-mask" style="clip-path:polygon(0 0,100% 0,100% 100%,0 100%,0 0,${r.x}px ${r.y}px,${r.x}px ${r.y + r.h}px,${r.x + r.w}px ${r.y + r.h}px,${r.x + r.w}px ${r.y}px,${r.x}px ${r.y}px)"></div>` : "")
       + `<div class="ed-box${crop ? " crop" : ""}${g.auto ? " auto" : ""}" style="left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px">`
       + (crop ? `<div class="ed-thirds"></div>` : "")
-      + (g.auto ? `<div class="ed-box-hint">Drag to move · scroll to zoom</div>` : hs.map(h => `<div class="ed-h ed-h-${h}" data-h="${h}"></div>`).join(""))
+      + (g.auto ? `<div class="ed-box-hint">Drag to move · scroll to zoom</div>` : hs.map(h => `<div class="ed-h ed-h-${h}" data-h="${h}"></div>`).join("")
+        + (!crop && hasPicture(it) && r.w >= 290 && r.h >= 70 ? `<div class="ed-box-hint ed-box-hint-hover">Ctrl+drag moves the picture · scroll zooms</div>` : ""))
+      + (_viewHint && r.w >= 180 && r.h >= 40 ? `<div class="ed-box-hint ed-box-hint-warn">${esc(_viewHint)}</div>` : "")
       + `</div><div class="ed-guides"></div>`;
     if (_guideLines.length) drawGuides(_guideLines);   // a drag re-renders the box: keep its guide lines
   }
@@ -757,7 +759,9 @@
     if (!it || pv.playing) return;
     const g = liveGeom(it);
     const crop = ui.crop && E.kind(it) !== "text";
-    const mode = handle ? handle.dataset.h : "move";
+    // Ctrl+drag on a picture: move the picture inside its box (pan the crop); the box stays put
+    const panView = !handle && !crop && !g.auto && (e.ctrlKey || e.metaKey) && hasPicture(it);
+    const mode = handle ? handle.dataset.h : panView ? "view" : "move";
     const lt = Math.max(0, Math.min(it.dur, pv.now() - it.start));
     const d = {
       it, mode, crop, sx: e.clientX, sy: e.clientY, W, H, lt,
@@ -765,6 +769,10 @@
       aspect: (g.box.w * W) / Math.max(1, g.box.h * H),
       cropAspect: cropAspectValue(it),
     };
+    if (panView) {
+      d.view = viewCrop(it, g, W, H);
+      if (d.view.c.w > 0.999 && d.view.c.h > 0.999) flashViewHint("Scroll to zoom in first");
+    }
     ov.setPointerCapture(e.pointerId);
     const move = (ev) => stageMove(d, ev);
     const up = (ev) => { ov.removeEventListener("pointermove", move); ov.removeEventListener("pointerup", up); ov.removeEventListener("pointercancel", up); try { ov.releasePointerCapture(e.pointerId); } catch {} stageUp(d, ev); };
@@ -796,6 +804,15 @@
     d.moved = true;
     const it = d.it, alt = e.altKey, shift = e.shiftKey;
     const lines = [];
+    if (d.mode === "view") {
+      const v = d.view, c = v.c;
+      if (c.w > 0.999 && c.h > 0.999) return;   // the whole picture shows: nothing to move (the hint says scroll first)
+      const nx = Math.max(0, Math.min(1 - c.w, c.x - (e.clientX - d.sx) / v.pw * c.w)), ny = Math.max(0, Math.min(1 - c.h, c.y - (e.clientY - d.sy) / v.ph * c.h));
+      const cr = { x: r4(nx), y: r4(ny), w: r4(c.w), h: r4(c.h) };
+      d.result = { kind: "view", crop: cr };
+      setLocal(it, "crop", cr, d.lt);
+      pv.invalidate(); renderOverlay(); return;
+    }
     if (d.auto) {
       // phone: pan the cover crop window across the source
       const cr = phoneCoverCrop(it, d.cropR);
@@ -868,9 +885,10 @@
   // frame), within the clip. One gesture = one undo step ("Zoom phone crop"), committed 350 ms after the last tick.
   let _pz = null;
   function phoneZoom(e) {
-    if (E.variant !== "phone" || pv.playing || e.ctrlKey) return;
+    if (pv.playing || e.ctrlKey || e.metaKey || ui.crop) return;
     const it = selOne(); if (!it || !E.isVisual(it) || E.isCaption(it) || !itemVisibleNow(it)) return;
-    const g = liveGeom(it); if (g.auto !== "cover") return;
+    const g = liveGeom(it);
+    if (E.variant !== "phone" || g.auto !== "cover") { boxZoom(e, it, g); return; }
     const r = stageRect(); if (!r) return;
     e.preventDefault();
     const cur = phoneCoverCrop(it), max = phoneCoverCrop({ ...it, variants: null });
@@ -883,6 +901,34 @@
     pv.invalidate(); renderOverlay();
     clearTimeout(_pz); const id = it.id;
     _pz = setTimeout(() => { _pz = null; E.apply({ op: "update_item", id, set: { variants: { phone: { box: { x: 0, y: 0, w: 1, h: 1 }, crop, fit: "cover" } } } }, "Zoom phone crop"); }, 350);
+  }
+  // Scroll over the selected picture (either preview): zoom the picture inside its box around the mouse; the box
+  // stays put. Same one-undo-step rule as the phone crop zoom.
+  let _bz = null;
+  function boxZoom(e, it, g) {
+    if (!hasPicture(it) || g.auto) return;
+    const r = stageRect(); if (!r) return;
+    const W = r.width, H = r.height;
+    const bx = g.box.x * W, by = g.box.y * H, bw = g.box.w * W, bh = g.box.h * H;
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    if (mx < bx || mx > bx + bw || my < by || my > by + bh) return;   // only over the picture's box
+    e.preventDefault();
+    const v = viewCrop(it, g, W, H), cur = v.c;
+    // zoom limits: never past the whole source (keeping the crop's shape), at most ~8x in
+    const maxF = Math.min(1 / cur.w, 1 / cur.h);
+    let f = Math.pow(1.0015, e.deltaY); f = Math.min(f, maxF);
+    let nw = cur.w * f, nh = cur.h * f;
+    const minW = Math.max(0.02, (cur.w * maxF) * 0.12); if (nw < minW) { nh *= minW / nw; nw = minW; }
+    // the source point under the mouse stays put (inside the drawn picture)
+    const ox = bx + (bw - v.pw) / 2, oy = by + (bh - v.ph) / 2;
+    const fx = Math.max(0, Math.min(1, (mx - ox) / v.pw)), fy = Math.max(0, Math.min(1, (my - oy) / v.ph));
+    const px = cur.x + fx * cur.w, py = cur.y + fy * cur.h;
+    const crop = { x: r4(Math.max(0, Math.min(1 - nw, px - fx * nw))), y: r4(Math.max(0, Math.min(1 - nh, py - fy * nh))), w: r4(Math.min(1, nw)), h: r4(Math.min(1, nh)) };
+    const lt = Math.max(0, Math.min(it.dur, pv.now() - it.start));
+    setLocal(it, "crop", crop, lt);
+    pv.invalidate(); renderOverlay();
+    clearTimeout(_bz); const id = it.id;
+    _bz = setTimeout(() => { _bz = null; const cur = E.item(id); if (cur) commitGeom(cur, "crop", crop, lt, "Zoom picture"); }, 350);
   }
   function phoneCoverCrop(it, cur) {
     const ph = E.canvasSize("phone"), sw = +it.srcW || 16, sh = +it.srcH || 9;
@@ -904,16 +950,39 @@
       it.kf[prop] = arr;
     } else it[prop] = v;
   }
-  function commitGeom(it, prop, v, lt) {
-    if (E.variant !== "main") return E.apply({ op: "update_item", id: it.id, set: { variants: { [E.variant]: { [prop]: v } } } }, prop === "crop" ? "Phone crop" : "Phone layout");
-    if (it.kf && it.kf[prop] && it.kf[prop].length) return E.apply({ op: "set_keyframe", id: it.id, prop, t: lt, value: v, ease: ui.kfEase }, "Keyframe");
-    return E.apply({ op: "update_item", id: it.id, set: { [prop]: v } }, prop === "crop" ? "Crop" : prop === "box" ? "Move / resize" : "Edit");
+  function commitGeom(it, prop, v, lt, label) {
+    if (E.variant !== "main") return E.apply({ op: "update_item", id: it.id, set: { variants: { [E.variant]: { [prop]: v } } } }, label || (prop === "crop" ? "Phone crop" : "Phone layout"));
+    if (it.kf && it.kf[prop] && it.kf[prop].length) return E.apply({ op: "set_keyframe", id: it.id, prop, t: lt, value: v, ease: ui.kfEase }, label || "Keyframe");
+    return E.apply({ op: "update_item", id: it.id, set: { [prop]: v } }, label || (prop === "crop" ? "Crop" : prop === "box" ? "Move / resize" : "Edit"));
   }
+  const hasPicture = (it) => { const k = E.kind(it); return k === "video" || k === "image"; };
+  /** The part of the source the box really shows, as a crop: with fit "cover" the crop is cut to the box's shape
+   *  (the same picture, but now it can move). pw / ph = on-screen size of the drawn picture, for pixel -> crop maths. */
+  function viewCrop(it, g, W, H) {
+    const bw = g.box.w * W, bh = g.box.h * H, sw = +it.srcW || 16, sh = +it.srcH || 9;
+    let c = { ...g.crop };
+    const ca = (c.w * sw) / Math.max(1e-6, c.h * sh), ba = bw / Math.max(1e-6, bh);
+    let pw = bw, ph = bh;
+    if (g.fit === "cover") {
+      if (ca > ba) { const nw = c.w * ba / ca; c.x += (c.w - nw) / 2; c.w = nw; } else { const nh = c.h * ca / ba; c.y += (c.h - nh) / 2; c.h = nh; }
+    } else if (g.fit !== "fill") {   // contain: the picture is letterboxed inside the box
+      if (ca > ba) ph = bw / ca; else pw = bh * ca;
+    }
+    return { c, pw, ph, cover: g.fit === "cover", sa: sw / sh };
+  }
+  let _viewHint = "", _viewHintT = 0;
+  function flashViewHint(text) {
+    _viewHint = text; renderOverlay();
+    const b = $("#edOv .ed-box"); if (b && !b.querySelector(".ed-box-hint-warn")) E.toast(text);   // a box too small for the hint
+    clearTimeout(_viewHintT); _viewHintT = setTimeout(() => { _viewHint = ""; renderOverlay(); }, 1800);
+  }
+  E.viewHint = () => _viewHint;
   async function stageUp(d) {
     drawGuides([]);
     if (!d.moved || !d.result) return;
     const it = d.it;
     if (d.result.kind === "phonecrop") { await E.apply({ op: "update_item", id: it.id, set: { variants: { phone: { box: { x: 0, y: 0, w: 1, h: 1 }, crop: d.result.crop, fit: "cover" } } } }, "Phone crop"); return; }
+    if (d.result.kind === "view") { await commitGeom(it, "crop", d.result.crop, d.lt, "Move picture"); return; }
     await commitGeom(it, d.result.kind === "crop" ? "crop" : "box", d.result.kind === "crop" ? d.result.crop : d.result.box, d.lt);
   }
   let _guideLines = [];
@@ -1699,7 +1768,11 @@
     const k = [[["Space"], "Play / pause"], [["J", "K", "L"], "Back 1 s · pause · play"], [["←", "→"], "One frame (Shift: 1 s)"], [["↑", "↓"], "Previous / next edit point"], [["Home", "End"], "Start / end"],
       [["S"], "Split at the playhead (also Ctrl+B)"], [["Del"], "Delete the selection"], [["Shift+Del"], "Ripple delete (close the gap)"], [["Ctrl+D"], "Duplicate"], [["Ctrl+Z", "Ctrl+Y"], "Undo / redo"], [["Ctrl+A"], "Select all"],
       [["Ctrl+←", "Ctrl+→"], "Nudge one frame (Shift: 10)"], [["V", "C"], "Select / razor tool"], [["N"], "Snapping (Alt: off while dragging)"], [["M"], "Marker at the playhead"], [["T"], "Add text"],
-      [["Shift+K"], "Keyframe the position"], [["P"], "Main / phone preview"], [["G"], "Safe area and grid"], [["Ctrl+=", "Ctrl+−"], "Zoom the timeline (also Ctrl+wheel)"], [["Shift+Z"], "Fit the project"], [["Ctrl+E"], "Export"], [["Esc"], "Clear the selection / stop cropping"]];
+      [["Shift+K"], "Keyframe the position"], [["P"], "Main / phone preview"], [["G"], "Safe area and grid"], [["Ctrl+=", "Ctrl+−"], "Zoom the timeline (also Ctrl+wheel)"], [["Shift+Z"], "Fit the project"],
+      [["Drag"], "On empty timeline space: move along the timeline (a flick glides)"], [["Space+drag"], "Move along the timeline from anywhere (also middle-drag, wheel)"],
+      [["Shift+drag"], "Select items with a box (Ctrl+Shift adds)"], [["Hold"], "On the ruler or playhead: zooms in for frame-accurate placement; drag lower for finer moves"],
+      [["Ctrl+drag"], "On a clip in the preview: move the picture inside its box"], [["Wheel"], "On the selected clip in the preview: zoom the picture in its box"],
+      [["Ctrl+E"], "Export"], [["Esc"], "Clear the selection / stop cropping"]];
     return `<table class="ed-keys"><tbody>` + k.map(([keys, d]) => `<tr><th scope="row">${keys.map(x => `<kbd>${esc(x)}</kbd>`).join("")}</th><td>${esc(d)}</td></tr>`).join("") + `</tbody></table>`;
   }
   function showShortcuts() { modal("Keyboard shortcuts", shortcutsHtml(), [["Close", "primary", null]]); }
