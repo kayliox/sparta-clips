@@ -28,25 +28,34 @@
   E.mediaUrl = mediaUrl;
   E.mediaUrlSync = (path) => urlCache.get(path) || "";
   function clipSrcUrl(it) {
-    if (it.clip && window.SC) {
-      if (pv.proxy) { const p = proxyUrls.get(it.clip); if (p) return p; }
-      return SC.clipUrl(it.clip);
-    }
+    if (pv.proxy && it.src) { const p = proxyUrls.get(it.src); if (p) return p; }
+    if (it.clip && window.SC) return SC.clipUrl(it.clip);
     return urlCache.get(it.src) || "";
   }
-  // proxies: the clip page's scrub-proxy builder (C# EnsureScrubProxy); keep its handler working too
-  { const prev = window.onClipScrubProxy;
-    window.onClipScrubProxy = function (name, url, kfs) {
-      if (_proxyWait.has(name)) { _proxyWait.delete(name); proxyUrls.set(name, url || ""); if (url) { for (const v of vids.values()) if (v.clip === name) v.url = ""; pv.dirty = true; ensureLoop(); E.emitStatus && E.emitStatus(); } }
-      if (prev) try { prev(name, url, kfs); } catch {}
-    };
-  }
-  const _proxyWait = new Set();
-  pv.requestProxy = (clip) => {
-    if (!clip || proxyUrls.has(clip) || _proxyWait.has(clip) || !E.native) return;
-    _proxyWait.add(clip); E.call("EnsureScrubProxy", clip);
+  // editing proxies (C# EditorProxy: ~960 px H.264, keyframe every 10 frames, ≤ 60 fps): playback and scrubbing use
+  // them; the export always uses the originals. Keyed by the source path; the original plays until the proxy is ready.
+  const _proxyProg = new Map();   // path -> 0..1 while building
+  window.onEditorProxy = (path, url, p) => {
+    if (url == null) { _proxyProg.set(path, Math.max(0, +p || 0)); pv.onProxy && pv.onProxy(); return; }
+    _proxyProg.delete(path);
+    proxyUrls.set(path, url || "");
+    if (url) { for (const v of vids.values()) if (v.src === path) v.url = ""; pv.dirty = true; ensureLoop(); }
+    pv.onProxy && pv.onProxy();
   };
-  pv.proxyState = (clip) => proxyUrls.has(clip) ? (proxyUrls.get(clip) ? "ready" : "none") : _proxyWait.has(clip) ? "building" : "off";
+  pv.requestProxy = async (path) => {
+    if (!path || proxyUrls.has(path) || _proxyProg.has(path) || !E.native) return;
+    _proxyProg.set(path, 0);
+    const cached = await E.call("EditorCachedProxy", path);
+    if (cached) { window.onEditorProxy(path, cached, 1); return; }
+    pv.onProxy && pv.onProxy();
+    E.bridge().EditorEnsureProxy(path);
+  };
+  pv.proxyState = (path) => proxyUrls.has(path) ? (proxyUrls.get(path) ? "ready" : "none") : _proxyProg.has(path) ? "building" : "off";
+  /** Proxies still being built: [{path, p}] (the stage shows a quiet "Building preview" note). */
+  pv.proxyBuilding = () => [..._proxyProg].map(([path, p]) => ({ path, p }));
+  /** The <video> element behind a clip item (tests measure seek latency on it). */
+  pv.videoEl = (id) => { const v = vids.get(id); return v ? v.el : null; };
+  pv.usingProxy = (id) => { const v = vids.get(id); return !!(v && v.url && [...proxyUrls.values()].includes(v.url)); };
 
   function videoFor(it) {
     let v = vids.get(it.id);
@@ -58,7 +67,7 @@
       el.addEventListener("seeked", () => { v.seeking = false; pv.dirty = true; ensureLoop(); });
       el.addEventListener("loadeddata", () => { pv.dirty = true; ensureLoop(); });
       el.addEventListener("error", () => { v.failed = true; });
-      v = { el, url: "", clip: it.clip, seeking: false, node: null, gain: null, failed: false };
+      v = { el, url: "", clip: it.clip, src: it.src, seeking: false, node: null, gain: null, failed: false };
       vids.set(it.id, v);
     }
     if (want && v.url !== want) {
@@ -660,14 +669,7 @@
         const box = (ov && ov.box) || it.box || { x: 0.1, y: 0.72, w: 0.8, h: 0.16 };   // as C# Build: the base box
         jobs.push({ text: it.text || {}, bw: Math.max(2, rEven(box.w * W)), bh: Math.max(2, rEven(box.h * H)), unit });
       }
-      for (const tr of E.tracks()) {
-        if (tr.kind !== "captions" || tr.hidden) continue;
-        for (const c of tr.items || []) {
-          if (!c.text || !c.text.trim()) continue;
-          const { text, box } = E.captionAsText(tr.style, c.text);
-          jobs.push({ text, bw: Math.max(2, rEven(box.w * W)), bh: Math.max(2, rEven(box.h * H)), unit });
-        }
-      }
+      // (caption tracks are burned in by the render engine itself)
     }
     for (const j of jobs) {
       const key = JSON.stringify({ text: j.text, bw: j.bw, bh: j.bh, unit: j.unit });

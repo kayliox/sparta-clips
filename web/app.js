@@ -3361,7 +3361,7 @@
 
   // Shared helpers for web/editor.js (the multi-clip editor) — it is a second classic script, outside this closure.
   window.SC = {
-    $, $$, esc, showToast, showView, save, clipUrl, parseClip, clipTitle, clipDur, clipBytes, enhanceSelects, paintRangeFills,
+    $, $$, esc, showToast, showView, save, clipUrl, parseClip, clipKind, clipTitle, clipDur, clipBytes, enhanceSelects, paintRangeFills,
     jobPillHTML, paintJobPills, openSharePopup, openInEditor, confirmDouble,
     get state() { return state; }, get view() { return _view; },
     clips: () => _clips, clip: (n) => _clips.find(c => c.name === n) || null,

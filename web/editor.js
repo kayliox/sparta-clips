@@ -15,16 +15,70 @@
   const EASES = [["inout", "Smooth"], ["linear", "Linear"], ["in", "Ease in"], ["out", "Ease out"], ["hold", "Hold"]];
   const FONTS = ["Segoe UI", "Arial", "Impact", "Bahnschrift", "Consolas", "Georgia", "Trebuchet MS", "Verdana", "Comic Sans MS", "Segoe UI Black"];
   let mounted = false, visible = false;
-  const ui = { binTab: "clips", search: "", tlH: 300, crop: false, kfEase: "inout", proxy: true, vol: 1, cropAspect: "free" };
+  // panel sizes: defaults, limits (px). The preview between them never gets narrower than PREVIEW_MIN.
+  const PANEL = { bin: { def: 260, min: 180, max: 520 }, insp: { def: 320, min: 260, max: 560 }, tl: { def: 300, min: 150 } };
+  const PREVIEW_MIN = 420;
+  const ui = { binTab: "clips", search: "", tlH: PANEL.tl.def, binW: PANEL.bin.def, inspW: PANEL.insp.def, crop: false, kfEase: "inout", proxy: true, vol: 1, cropAspect: "free", grid: false, capSrc: "auto" };
   try { Object.assign(ui, JSON.parse(localStorage.getItem("scEditorUi") || "{}")); } catch {}
-  const saveUi = () => { try { localStorage.setItem("scEditorUi", JSON.stringify({ binTab: ui.binTab, tlH: ui.tlH, kfEase: ui.kfEase, proxy: ui.proxy, vol: ui.vol })); } catch {} };
+  ui.binW = clampN(+ui.binW || PANEL.bin.def, PANEL.bin.min, PANEL.bin.max);
+  ui.inspW = clampN(+ui.inspW || PANEL.insp.def, PANEL.insp.min, PANEL.insp.max);
+  ui.tlH = Math.max(PANEL.tl.min, +ui.tlH || PANEL.tl.def);
+  const saveUi = () => { try { localStorage.setItem("scEditorUi", JSON.stringify({ binTab: ui.binTab, tlH: ui.tlH, binW: ui.binW, inspW: ui.inspW, kfEase: ui.kfEase, proxy: ui.proxy, vol: ui.vol, grid: ui.grid, capSrc: ui.capSrc })); } catch {} };
+  function clampN(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  const ico = (d, size) => `<svg viewBox="0 0 24 24" width="${size || 16}" height="${size || 16}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const STATUS_ICO = {
+    saved: ico('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 14),
+    saving: ico('<path d="M12 3a9 9 0 109 9"/>', 14),
+    unsaved: ico('<circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/>', 14),
+  };
+
+  // ── quick tools (top bar) ──
+  // Every tool also lives elsewhere (keys, inspector, bin, timeline), so a collapsed group loses nothing.
+  // Groups collapse into "More" in TOOL_COLLAPSE order as the bar narrows.
+  const TOOL_GROUPS = [
+    { id: "edit", label: "Edit", tools: [
+      { id: "select", label: "Select", key: "V", icon: '<path d="M6 3l13 8-6 1.6L10.4 19z"/>', toggle: true, active: () => tl.tool !== "razor", act: () => tl.setTool("select") },
+      { id: "razor", label: "Razor", key: "C", icon: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12"/>', toggle: true, active: () => tl.tool === "razor", act: () => tl.setTool("razor") },
+      { id: "split", label: "Split at the playhead", key: "S", icon: '<path d="M12 3v18"/><path d="M4 8h5v8H4zM15 8h5v8h-5z"/>', enabled: () => splitTargets().length > 0, act: () => splitAtPlayhead() },
+      { id: "delete", label: "Delete", key: "Delete", icon: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>', enabled: () => E.sel.size > 0, act: () => deleteSel() },
+      { id: "duplicate", label: "Duplicate", key: "Ctrl+D", icon: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/>', enabled: () => E.sel.size > 0, act: () => duplicateSel() },
+      { id: "ripple", label: "Ripple delete — close the gap", key: "Shift+Delete", icon: '<path d="M3 7h6M15 7h6M9 4l3 3-3 3M15 4l-3 3 3 3"/><path d="M5 14h14v6H5z"/>', enabled: () => E.sel.size > 0, act: () => rippleDelete() },
+    ] },
+    { id: "add", label: "Add", tools: [
+      { id: "text", label: "Add text", key: "T", icon: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>', act: () => E.addText() },
+      { id: "photo", label: "Add photo", icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>', act: () => pickMedia("image") },
+      { id: "music", label: "Add music", icon: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>', act: () => pickMedia("audio") },
+      { id: "marker", label: "Marker at the playhead", key: "M", icon: '<path d="M6 3h12v13l-6 5-6-5z"/>', act: () => addMarker() },
+      { id: "transition", label: "Cross fade into the selected item", icon: '<path d="M4 5h7v14H4zM13 5h7v14h-7z" opacity=".55"/><path d="M8 12h8M14 9l3 3-3 3"/>', enabled: () => !!transitionTarget(), act: () => addTransition() },
+    ] },
+    { id: "timeline", label: "Timeline", tools: [
+      { id: "snap", label: "Snapping", key: "N", icon: '<path d="M6 3v8a6 6 0 0012 0V3"/><path d="M6 7h4M14 7h4"/>', toggle: true, active: () => !!tl.snap, act: () => tl.setSnap(!tl.snap) },
+      { id: "zoomOut", label: "Zoom out", key: "Ctrl+−", icon: '<circle cx="11" cy="11" r="7"/><path d="M8 11h6M20 20l-4-4"/>', act: () => tl.zoomBy(1 / 1.5) },
+      { id: "zoomFit", label: "Zoom to fit", key: "Shift+Z", icon: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', act: () => tl.fit(true) },
+      { id: "zoomIn", label: "Zoom in", key: "Ctrl+=", icon: '<circle cx="11" cy="11" r="7"/><path d="M8 11h6M11 8v6M20 20l-4-4"/>', act: () => tl.zoomBy(1.5) },
+    ] },
+    { id: "preview", label: "Preview", tools: [
+      { id: "phone", label: "Phone preview", key: "P", icon: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>', toggle: true, active: () => E.variant === "phone", act: () => setVariant(E.variant === "phone" ? "main" : "phone") },
+      { id: "grid", label: "Safe area and grid", key: "G", icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16M3 10h18M3 14h18" opacity=".6"/>', toggle: true, active: () => !!ui.grid, act: () => toggleGrid() },
+    ] },
+    { id: "extra", label: "Sound and captions", tools: [
+      { id: "captions", label: "Generate captions", icon: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 10.5a2 2 0 100 3M17 10.5a2 2 0 100 3"/>', enabled: () => !capBusy() && E.items().some(i => E.kind(i) === "video"), act: () => E.generateCaptions(capItem(), ui.capSrc) },
+      { id: "loudness", label: "Level the loudness", icon: '<path d="M4 15v-6M8 18V6M12 15V9M16 20V4M20 15v-6"/>', toggle: true, active: () => !!(E.P && E.P.output.loudness && E.P.output.loudness.on !== false), act: () => toggleLoudness() },
+    ] },
+  ];
+  const TOOLS = TOOL_GROUPS.flatMap(g => g.tools.map(t => Object.assign({ group: g.id }, t)));
+  const TOOL_COLLAPSE = ["extra", "preview", "timeline", "add", "canvas", "lbl:queue", "lbl:share", "edit"];
+  function toolBtn(t) {
+    const tip = t.label + (t.key ? "  (" + t.key + ")" : "");
+    return `<button class="ed-tool" data-tool-id="${t.id}" title="${esc(tip)}" aria-label="${esc(t.label)}"${t.toggle ? ' aria-pressed="false"' : ""}>${ico(t.icon)}</button>`;
+  }
 
   // ── small UI helpers ──
   E.toast = (title, msg) => SC ? SC.showToast(title, msg) : console.log(title, msg);
   E.menu = (x, y, items) => {
     closeMenu();
     const m = document.createElement("div"); m.className = "ed-menu"; m.setAttribute("role", "menu");
-    m.innerHTML = items.map((it, i) => it === "-" ? `<div class="ed-menu-sep"></div>` : `<button role="menuitem" data-i="${i}">${esc(it[0])}</button>`).join("");
+    m.innerHTML = items.map((it, i) => it === "-" ? `<div class="ed-menu-sep"></div>` : `<button role="menuitem" data-i="${i}"${it[2] ? " disabled" : ""}>${esc(it[0])}</button>`).join("");
     document.body.appendChild(m);
     const r = m.getBoundingClientRect();
     m.style.left = Math.min(x, innerWidth - r.width - 6) + "px"; m.style.top = Math.min(y, innerHeight - r.height - 6) + "px";
@@ -145,7 +199,8 @@
   }
   /** Proxies for smooth playback + decode the sound buffers the mixer needs. */
   function prepareMedia() {
-    if (ui.proxy) for (const it of E.items()) if (it.clip && E.kind(it) === "video") pv.requestProxy(it.clip);
+    if (ui.proxy) for (const it of E.items()) if (it.src && E.kind(it) === "video") pv.requestProxy(it.src);
+    paintProxyNote();
     for (const it of E.items()) { if (it.src && !it.clip) E.mediaUrl(it.src); }
     pv.preloadSounds();
   }
@@ -164,24 +219,63 @@
     const g = E.geom(it, lt, "main");
     E.apply([{ op: "set_keyframe", id: it.id, prop: "box", t: lt, value: g.box, ease: ui.kfEase }], "Keyframe");
   };
-  E.generateCaptions = async (it) => {
-    // auto-captions run in the caption engine (whisper); until that service is in, start a cue to type into
-    const b = E.bridge();
-    if (b && typeof b.EditorGenerateCaptions !== "undefined") {
-      try { await b.EditorGenerateCaptions(it ? it.id : ""); E.toast("Captions", "Listening to the clip… captions appear when they are ready."); return; } catch {}
+  // ── auto captions (C#: whisper on the clip's mic → chat → game sound; the result lands as one undoable op) ──
+  const cap = { busy: false, item: "", phase: "", p: 0 };
+  const capBusy = () => cap.busy;
+  /** The clip to caption: the selected video, else the first one. */
+  function capItem() { const s = selOne(); if (s && E.kind(s) === "video") return s; return E.items().find(i => E.kind(i) === "video") || null; }
+  E.captionState = () => Object.assign({}, cap);
+  E.generateCaptions = async (it, source) => {
+    if (cap.busy) return;
+    if (!it) { E.toast("Captions", "Add a clip first — captions are made from its sound."); return; }
+    if (!E.native) {   // browser preview: a cue to type into
+      const r = await E.apply({ op: "add_caption", start: E.snapFrame(Math.max(it.start, E.pv.now())), dur: 2.5, text: "" }, "Add caption");
+      if (r && r.ok && r.created) { E.sel = new Set(await E.whenCreated(r)); E.emitSel(); }
+      return;
     }
-    const at = it ? Math.max(it.start, E.pv.now()) : E.pv.now();
-    const r = await E.apply({ op: "add_caption", start: E.snapFrame(at), dur: 2.5, text: "" }, "Add caption");
-    if (r && r.ok && r.created) { E.sel = new Set(await E.whenCreated(r)); E.emitSel(); setTimeout(() => { const ta = $(".ed-insp textarea[data-b='cap.text']"); ta && ta.focus(); }, 60); }
-    E.toast("Captions", "Automatic captions are not built in yet — a caption was added at the playhead to type into.");
+    Object.assign(cap, { busy: true, item: it.id, phase: "listen", p: 0 });
+    paintCaptionUi(); paintTools();
+    try { await E.bridge().EditorGenerateCaptions(it.id, source || ui.capSrc || "auto"); }
+    catch (e) { window.onEditorCaptionsFailed(it.id, String(e && e.message || e)); }
   };
-  window.onEditorCaptions = (trackId, cues, style) => {   // from the caption engine: one undo step
-    if (!Array.isArray(cues)) return;
-    E.apply({ op: "set_captions", track: trackId || undefined, items: cues, style: style || undefined }, "Captions");
+  E.cancelCaptions = () => { if (cap.busy && E.native) E.bridge().EditorCancelCaptions(); };
+  window.onEditorCaptionsProgress = (item, phase, p) => { Object.assign(cap, { busy: true, item: item || cap.item, phase: phase || "listen", p: Math.max(0, Math.min(1, +p || 0)) }); paintCaptionUi(); };
+  window.onEditorCaptions = async (trackId, cues, style, info) => {   // already applied by C# through the store (one undo step)
+    Object.assign(cap, { busy: false, phase: "", p: 0 });
+    paintCaptionUi(); paintTools();
+    const n = Array.isArray(cues) ? cues.length : 0;
+    if (!n) { E.toast("Captions", "No speech found in that sound. Try another source (Mic, Chat or Game)."); renderInspector(); return; }
+    E.toast("Captions ready", n + " caption" + (n === 1 ? "" : "s") + (info && info.source ? " from the " + info.source + " sound" : "") + ". Undo removes them in one step.");
+    const tr = E.track(trackId); const first = tr && (tr.items || []).slice().sort((a, b) => a.start - b.start)[0];
+    if (first) { tl.flashIds((tr.items || []).map(c => c.id)); if (!pv.playing) pv.seek(first.start); }
+    renderInspector();
   };
+  window.onEditorCaptionsFailed = (item, err) => {
+    const was = cap.busy; Object.assign(cap, { busy: false, phase: "", p: 0 });
+    paintCaptionUi(); paintTools();
+    if (was || err) E.toast(/cancel/i.test(err || "") ? "Captions cancelled" : "Captions failed", /cancel/i.test(err || "") ? "Nothing was changed." : (err || "See the log."));
+  };
+  /** Live state of every "Generate captions" block in the inspector (button vs. progress + Cancel). */
+  function paintCaptionUi() {
+    for (const el of $$(".ed-capgen")) {
+      el.classList.toggle("busy", cap.busy);
+      const bar = $(".ed-capgen-bar > div", el), txt = $(".ed-capgen-t", el);
+      if (bar) bar.style.width = (cap.p * 100).toFixed(1) + "%";
+      if (txt) txt.textContent = cap.phase === "download" ? "Getting the speech model (once) · " + Math.floor(cap.p * 100) + "%" : "Listening · " + Math.floor(cap.p * 100) + "%";
+    }
+  }
+  /** The captions block: where the words come from + the button (hugs its content) / the progress while it runs. */
+  function capGenHtml(withSource) {
+    bind("capSrc", () => ui.capSrc || "auto", (v) => { ui.capSrc = v; saveUi(); });
+    return `<div class="ed-capgen${cap.busy ? " busy" : ""}">`
+      + (withSource ? row("Listen to", select("capSrc", [["auto", "Best available"], ["mic", "Mic"], ["chat", "Chat"], ["game", "Game sound"]]), "Best available = your mic, then voice chat, then the game sound") : "")
+      + `<div class="ed-capgen-go"><button class="gal-btn ed-btn-hug" data-act="gen-caps">${ICO.cc}<span>Generate captions</span></button></div>`
+      + `<div class="ed-capgen-run"><div class="ed-capgen-row"><span class="ed-capgen-t">Listening · 0%</span><button class="ed-mini" data-act="cap-cancel">Cancel</button></div><div class="ed-capgen-bar"><div></div></div></div>`
+      + `</div>`;
+  }
 
   // ── selection fan-out ──
-  E.emitSel = (light) => { tl.invalidate(); renderOverlay(); if (!light) renderInspector(); else clearTimeout(E._selT), E._selT = setTimeout(renderInspector, 60); };
+  E.emitSel = (light) => { tl.invalidate(); renderOverlay(); paintTools(); if (!light) renderInspector(); else clearTimeout(E._selT), E._selT = setTimeout(renderInspector, 60); };
   const selItems = () => [...E.sel].map(E.item).filter(Boolean);
   const selOne = () => { const s = selItems(); return s.length === 1 ? s[0] : null; };
 
@@ -190,21 +284,27 @@
     const host = $("#editorHost"); if (!host) return;
     mounted = true;
     host.innerHTML = `<div class="ed-root">
-      <div class="ed-top">
-        <div class="ed-proj"><input class="ed-name" id="edName" spellcheck="false" title="Project name — saved automatically" aria-label="Project name"><span class="ed-saved" id="edSaved" title="Every change is saved automatically">Saved</span></div>
-        <div class="seg ed-presets" id="edPresets" title="Canvas shape — keeps the layout relative">${PRESETS.map(p => `<button class="seg-btn" data-p="${p}">${p}</button>`).join("")}</div>
+      <div class="ed-top" id="edTop">
+        <div class="ed-proj"><label class="ed-name-wrap" title="Click to rename the project"><input class="ed-name" id="edName" spellcheck="false" aria-label="Project name" maxlength="80">${svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>', 13)}</label>
+          <span class="ed-status" id="edSaved" data-s="saved" title="Every change is saved automatically">${STATUS_ICO.saved}<span>Saved</span></span></div>
+        <div class="ed-tsep" data-g="canvas"></div>
+        <div class="seg ed-presets ed-tg" id="edPresets" data-g="canvas" title="Canvas shape — keeps the layout relative">${PRESETS.map(p => `<button class="seg-btn" data-p="${p}">${p}</button>`).join("")}</div>
+        <div class="ed-tsep"></div>
         <div class="ed-hist"><button class="ed-ico-btn" id="edUndo" title="Undo (Ctrl+Z)">${svg('<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/>')}</button><button class="ed-ico-btn" id="edRedo" title="Redo (Ctrl+Y)">${svg('<path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/>')}</button></div>
+        ${TOOL_GROUPS.map(g => `<div class="ed-tsep" data-g="${g.id}"></div><div class="ed-tg" data-g="${g.id}" role="group" aria-label="${esc(g.label)}">${g.tools.map(toolBtn).join("")}</div>`).join("")}
+        <button class="ed-ico-btn ed-more-btn" id="edToolsMore" title="More tools" aria-haspopup="menu" hidden>${svg('<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>')}</button>
         <div class="ed-top-spacer"></div>
         ${SC ? SC.jobPillHTML() : ""}
-        <button class="gal-btn" id="edQueueBtn" title="Render queue: exports waiting, running and done">${svg('<path d="M4 6h16M4 12h16M4 18h10"/>')}<span>Queue</span><span class="ed-badge" id="edQueueN" hidden></span></button>
-        <button class="gal-btn" id="edShareBtn" title="Render the project and share it to Discord">${svg('<path d="M4 12v7a1 1 0 001 1h14a1 1 0 001-1v-7"/><path d="M16 6l-4-4-4 4M12 2v13"/>')}<span>Share</span></button>
-        <button class="gal-btn primary" id="edExportBtn" title="Export the project to a video file (Ctrl+E)">${svg('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/>')}<span>Export</span></button>
+        <button class="gal-btn ed-act" id="edQueueBtn" title="Render queue: exports waiting, running and done">${svg('<path d="M4 6h16M4 12h16M4 18h10"/>')}<span class="ed-act-l">Queue</span><span class="ed-badge" id="edQueueN" hidden></span></button>
+        <button class="gal-btn ed-act" id="edShareBtn" title="Render the project and share it to Discord">${svg('<path d="M4 12v7a1 1 0 001 1h14a1 1 0 001-1v-7"/><path d="M16 6l-4-4-4 4M12 2v13"/>')}<span class="ed-act-l">Share</span></button>
+        <button class="gal-btn primary ed-act" id="edExportBtn" title="Export the project to a video file (Ctrl+E)">${svg('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/>')}<span class="ed-act-l">Export</span></button>
       </div>
-      <div class="ed-body">
+      <div class="ed-body" id="edBody" style="--bin-w:${ui.binW}px;--insp-w:${ui.inspW}px">
         <aside class="ed-bin">
           <div class="ed-tabs" role="tablist"><button data-tab="clips">Clips</button><button data-tab="media">Media</button><button data-tab="projects">Projects</button></div>
           <div class="ed-bin-body" id="edBin"></div>
         </aside>
+        <div class="ed-vsplit" id="edSplitBin" data-side="bin" role="separator" aria-orientation="vertical" aria-label="Resize the media panel" title="Drag to resize · double-click to reset"></div>
         <section class="ed-center">
           <div class="ed-stage" id="edStage"><div class="ed-canvas-wrap" id="edCanvasWrap"><canvas id="edCanvas"></canvas><div class="ed-ov" id="edOv"></div></div>
             <div class="ed-empty" id="edEmpty" hidden><div class="ed-empty-t">Start with a clip</div><div class="ed-empty-s">Click a clip on the left (or drag it to the timeline). Add photos, music and text from the Media tab.</div></div></div>
@@ -226,16 +326,20 @@
             </div>
           </div>
         </section>
+        <div class="ed-vsplit" id="edSplitInsp" data-side="insp" role="separator" aria-orientation="vertical" aria-label="Resize the inspector" title="Drag to resize · double-click to reset"></div>
         <aside class="ed-insp" id="edInsp"></aside>
       </div>
-      <div class="ed-split" id="edSplit" title="Drag to resize the timeline"></div>
+      <div class="ed-split" id="edSplit" role="separator" aria-orientation="horizontal" aria-label="Resize the timeline" title="Drag to resize · double-click to reset"></div>
       <div class="ed-tl" id="edTl" style="height:${ui.tlH}px"></div>
     </div>`;
     tl.mount($("#edTl"));
     pv.attach($("#edCanvas"));
     pv.proxy = ui.proxy; pv.setVolume(ui.vol);
-    wireTop(); wireBin(); wireStage(); wireTransport(); wireSplit();
+    pv.onProxy = paintProxyNote;
+    wireTop(); wireBin(); wireStage(); wireTransport(); wireSplit(); wirePanels();
     new ResizeObserver(fitStage).observe($("#edStage"));
+    new ResizeObserver(fitTop).observe($("#edTop"));
+    E.paintTools = paintTools;
     E.on(onProject);
     E.onTime = onTime;
     E.onWave = () => tl.invalidate();
@@ -267,12 +371,12 @@
   let _lastProjId = null;
   function onProject(payload) {
     const P = E.P; if (!P) return;
-    const nameEl = $("#edName"); if (nameEl && document.activeElement !== nameEl) nameEl.value = P.name || "";
+    const nameEl = $("#edName"); if (nameEl && document.activeElement !== nameEl && nameEl.value !== (P.name || "")) { nameEl.value = P.name || ""; sizeName(); }
     $$("#edPresets .seg-btn").forEach(b => b.classList.toggle("on", b.dataset.p === P.canvas.preset));
-    $("#edUndo").disabled = !E.hist.canUndo; $("#edRedo").disabled = !E.hist.canRedo;
-    $("#edUndo").title = "Undo" + (E.hist.undoLabel ? ": " + E.hist.undoLabel : "") + " (Ctrl+Z)";
-    $("#edRedo").title = "Redo" + (E.hist.redoLabel ? ": " + E.hist.redoLabel : "") + " (Ctrl+Y)";
-    const saved = $("#edSaved"); if (saved && !payload.reset) { saved.textContent = "Saving…"; clearTimeout(saved._t); saved._t = setTimeout(() => saved.textContent = "Saved", 900); }
+    paintTools();
+    const saved = $("#edSaved");
+    if (saved && !E.native) paintSaved("unsaved");
+    else if (saved && !payload.reset) { paintSaved("saving"); clearTimeout(saved._t); saved._t = setTimeout(() => paintSaved("saved"), 900); }
     $$("#edVariant .seg-btn").forEach(b => b.classList.toggle("on", b.dataset.v === E.variant));
     if (E.variant === "phone" && !E.hasPhone()) setVariant("main");
     $("#edEmpty").hidden = E.items().length > 0;
@@ -303,22 +407,139 @@
     if (Math.abs(T - _lastT) < 1e-4) return;
     _lastT = T;
     const el = $("#edTime"); if (el) el.textContent = E.fmtFine(T);
-    if (!pv.playing) { renderOverlay(); persistUi(); refreshInspectorValues(); }
+    if (!pv.playing) { renderOverlay(); persistUi(); refreshInspectorValues(); paintTools(); }
   }
 
   // ── top bar ──
   function wireTop() {
     const nm = $("#edName");
-    nm.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") nm.blur(); if (e.key === "Escape") { nm.value = E.P.name; nm.blur(); } });
-    nm.addEventListener("change", () => { const v = nm.value.trim(); if (v && v !== E.P.name) E.apply({ op: "set_project", set: { name: v } }, "Rename project"); });
+    nm.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") nm.blur(); if (e.key === "Escape") { nm.value = E.P.name; sizeName(); nm.blur(); } });
+    nm.addEventListener("input", () => sizeName());
+    nm.addEventListener("focus", () => nm.select());
+    nm.addEventListener("change", () => { const v = nm.value.trim(); if (v && v !== E.P.name) E.apply({ op: "set_project", set: { name: v } }, "Rename project"); else { nm.value = E.P.name || ""; sizeName(); } });
     $("#edPresets").addEventListener("click", (e) => { const b = e.target.closest("[data-p]"); if (b) E.apply({ op: "set_canvas", preset: b.dataset.p }, "Canvas " + b.dataset.p); });
     $("#edUndo").addEventListener("click", () => E.undo());
     $("#edRedo").addEventListener("click", () => E.redo());
     $("#edExportBtn").addEventListener("click", openExport);
     $("#edShareBtn").addEventListener("click", shareToDiscord);
     $("#edQueueBtn").addEventListener("click", (e) => toggleQueue(e.currentTarget));
+    $("#edTop").addEventListener("click", (e) => { const b = e.target.closest("[data-tool-id]"); if (b && !b.disabled) runTool(b.dataset.toolId); });
+    $("#edToolsMore").addEventListener("click", (e) => openToolsMore(e.currentTarget));
     if (SC) SC.paintJobPills();
+    const pill = $("#edTop .job-pill");
+    if (pill) new MutationObserver(() => fitTop()).observe(pill, { attributes: true, attributeFilter: ["hidden"] });
+    paintTools();
   }
+  function runTool(id) { const t = TOOLS.find(x => x.id === id); if (!t || (t.enabled && !t.enabled())) return; t.act(); paintTools(); }
+  /** Enabled / active states of the quick tools (cheap: called on every project / selection / tool change). */
+  function paintTools() {
+    const top = $("#edTop"); if (!top) return;
+    for (const b of top.querySelectorAll("[data-tool-id]")) {
+      const t = TOOLS.find(x => x.id === b.dataset.toolId); if (!t) continue;
+      const en = !t.enabled || !!t.enabled();
+      if (b.disabled === en) b.disabled = !en;
+      if (t.toggle) { const on = !!t.active(); b.setAttribute("aria-pressed", String(on)); b.classList.toggle("on", on); }
+    }
+    const u = $("#edUndo"), r = $("#edRedo");
+    if (u) { u.disabled = !E.hist.canUndo; u.title = (E.hist.canUndo ? "Undo" + (E.hist.undoLabel ? ": " + E.hist.undoLabel : "") : "Nothing to undo") + "  (Ctrl+Z)"; u.setAttribute("aria-label", "Undo"); }
+    if (r) { r.disabled = !E.hist.canRedo; r.title = (E.hist.canRedo ? "Redo" + (E.hist.redoLabel ? ": " + E.hist.redoLabel : "") : "Nothing to redo") + "  (Ctrl+Y)"; r.setAttribute("aria-label", "Redo"); }
+  }
+  /** Adaptive bar: show everything, then collapse groups (least used first) into "More" until nothing overflows. */
+  let _collapsed = [];
+  function fitTop() {
+    const top = $("#edTop"); if (!top || !top.clientWidth) return;
+    sizeName(true);
+    const more = $("#edToolsMore");
+    top.classList.remove("no-lbl-queue", "no-lbl-share");
+    for (const el of top.querySelectorAll("[data-g]")) el.hidden = false;
+    more.hidden = true;
+    const over = () => top.scrollWidth > top.clientWidth + 0.5;
+    _collapsed = [];
+    for (const step of TOOL_COLLAPSE) {
+      if (!over()) break;
+      if (step.startsWith("lbl:")) top.classList.add("no-lbl-" + step.slice(4));
+      else { for (const el of top.querySelectorAll(`[data-g="${step}"]`)) el.hidden = true; _collapsed.push(step); more.hidden = false; }
+    }
+    top.dataset.collapsed = _collapsed.join(" ");
+  }
+  E.fitTop = fitTop;
+  function openToolsMore(anchor) {
+    const r = anchor.getBoundingClientRect();
+    const items = [];
+    for (const gid of _collapsed) {
+      if (items.length) items.push("-");
+      if (gid === "canvas") { for (const p of PRESETS) items.push([(E.P.canvas.preset === p ? "✓ " : "") + "Canvas " + p, () => E.apply({ op: "set_canvas", preset: p }, "Canvas " + p)]); continue; }
+      const g = TOOL_GROUPS.find(x => x.id === gid); if (!g) continue;
+      for (const t of g.tools) {
+        const en = !t.enabled || t.enabled();
+        items.push([(t.toggle && t.active() ? "✓ " : "") + t.label + (t.key ? "  ·  " + t.key : ""), en ? () => runTool(t.id) : null, !en]);
+      }
+    }
+    E.menu(r.left, r.bottom + 6, items);
+  }
+  function sizeName(noFit) {
+    const nm = $("#edName"); if (!nm) return;
+    // measure with a hidden span in the same font (canvas text metrics differ from the input's font fallback)
+    let m = $("#edNameMeasure");
+    if (!m) { m = document.createElement("span"); m.id = "edNameMeasure"; m.className = "ed-name-measure"; m.setAttribute("aria-hidden", "true"); nm.parentNode.appendChild(m); }
+    m.textContent = nm.value || nm.placeholder || "Project";
+    const cs = getComputedStyle(nm);
+    const w = Math.ceil(m.getBoundingClientRect().width + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + parseFloat(cs.borderLeftWidth) * 2) + 2;
+    if (!m.getBoundingClientRect().width) return;   // not laid out (view hidden): the resize observer measures later
+    const nw = clampN(w, 96, 260) + "px";
+    if (nm.style.width !== nw) { nm.style.width = nw; if (!noFit) fitTop(); }
+  }
+  function paintSaved(state) {
+    const s = $("#edSaved"); if (!s) return;
+    const txt = { saved: "Saved", saving: "Saving…", unsaved: "Not saved" }[state];
+    if (s.dataset.s === state) return;
+    s.dataset.s = state; s.innerHTML = STATUS_ICO[state] + `<span>${txt}</span>`;
+    s.title = state === "unsaved" ? "Browser preview: changes are not saved" : "Every change is saved automatically";
+  }
+
+  // ── quick tool actions (all through the store: undoable, visible to the API) ──
+  function splitTargets() {
+    const T = E.snapFrame(pv.now());
+    let targets = selItems().filter(i => T > i.start + 0.02 && T < E.end(i) - 0.02);
+    if (!targets.length) targets = [...E.items(), ...E.tracks().filter(t => t.kind === "captions").flatMap(t => t.items || [])].filter(i => { const tr = E.track(i.__cap || i.track); return tr && !tr.locked && T > i.start + 0.02 && T < E.end(i) - 0.02; });
+    return targets;
+  }
+  function deleteSel() { if (E.sel.size) E.apply({ op: "delete_items", ids: [...E.sel] }); else if (E.selMarker) { E.apply({ op: "delete_marker", id: E.selMarker }); E.selMarker = null; } }
+  function duplicateSel() { if (E.sel.size) E.apply({ op: "duplicate_items", ids: [...E.sel] }, "Duplicate"); }
+  /** Delete the selection and pull everything after it on the same tracks left by the removed length. */
+  function rippleDelete() {
+    const sel = selItems(); if (!sel.length) return;
+    const ids = new Set(sel.map(i => i.id));
+    const ops = [{ op: "delete_items", ids: [...ids] }];
+    const byTrack = new Map();
+    for (const it of sel) { const k = it.__cap || it.track; (byTrack.get(k) || byTrack.set(k, []).get(k)).push(it); }
+    const shift = new Map();   // id -> how far left
+    for (const [trk, gone] of byTrack) {
+      const tr = E.track(trk); if (!tr || tr.locked) continue;
+      const pool = trk === (gone[0].__cap || null) ? (tr.items || []) : E.items().filter(i => i.track === trk);
+      for (const o of pool) {
+        if (ids.has(o.id)) continue;
+        let d = 0; for (const g of gone) if (o.start >= E.end(g) - 1e-6) d += g.dur;
+        if (d > 0) shift.set(o.id, (shift.get(o.id) || 0) + d);
+      }
+    }
+    for (const [id, d] of shift) { const o = E.item(id) || findCaption(id); if (o) ops.push({ op: "move_item", id, start: Math.max(0, r4(o.start - d)) }); }
+    E.apply(ops, "Ripple delete");
+  }
+  E.rippleDelete = rippleDelete;
+  function findCaption(id) { for (const t of E.tracks()) if (t.kind === "captions") for (const c of t.items || []) if (c.id === id) return c; return null; }
+  function pickMedia(kind) { if (E.native) E.bridge().EditorPickMedia(kind); else E.toast("Media", "Needs the app"); }
+  function addMarker() { E.apply({ op: "add_marker", t: E.snapFrame(pv.now()) }, "Add marker"); }
+  /** The item a quick cross fade goes onto: the selected one, if another item ends where it starts on its track. */
+  function transitionTarget() {
+    const it = selOne(); if (!it || E.isCaption(it) || it.trans) return null;
+    const before = E.items().some(o => o !== it && o.track === it.track && Math.abs(E.end(o) - it.start) < 0.05);
+    return before ? it : null;
+  }
+  function addTransition() { const it = transitionTarget(); if (it) E.apply({ op: "set_transition", id: it.id, type: "fade", dur: 0.5 }, "Cross fade"); }
+  function toggleGrid() { ui.grid = !ui.grid; saveUi(); paintGrid(); paintTools(); }
+  function paintGrid() { const w = $("#edCanvasWrap"); if (w) w.classList.toggle("grid", !!ui.grid); }
+  function toggleLoudness() { const lo = E.P.output.loudness || { on: true, lufs: -14 }; const on = lo.on === false; E.apply({ op: "set_project", set: { output: { loudness: { on, lufs: lo.lufs || -14 } } } }, on ? "Loudness on" : "Loudness off"); }
 
   // ── bin ──
   function wireBin() {
@@ -337,9 +558,10 @@
       box.innerHTML = `<div class="ed-bin-search"><input class="ed-in" id="edBinSearch" placeholder="Search clips" value="${esc(ui.search)}"></div>`
         + (list.length ? `<div class="ed-clips">` + list.map(c => {
           const th = SC.thumb(c.name); if (!th) SC.ensureThumb(c.name);
-          return `<div class="ed-clip" draggable="true" data-name="${esc(c.name)}" title="${esc(SC.clipTitle(c.name))} — click to add at the end, or drag onto the timeline">`
-            + `<div class="ed-clip-th"${th ? ` style="background-image:url('${esc(th)}')"` : ""}><span class="ed-clip-d">${SC.clipDur(c.duration || 0)}</span><span class="ed-clip-add">+</span></div>`
-            + `<div class="ed-clip-t">${esc(SC.clipTitle(c.name))}</div></div>`;
+          const nm = clipLines(c);
+          return `<div class="ed-clip" draggable="true" data-name="${esc(c.name)}" title="${esc(c.name)}\nClick to add at the end, or drag onto the timeline">`
+            + `<div class="ed-clip-th"${th ? ` style="background-image:url('${esc(th)}')"` : ""}>${nm.kind !== "Replay" ? `<span class="ed-clip-k">${esc(nm.kind)}</span>` : ""}<span class="ed-clip-d">${SC.clipDur(c.duration || 0)}</span><span class="ed-clip-add" aria-hidden="true">+</span></div>`
+            + `<div class="ed-clip-t">${esc(nm.title)}</div><div class="ed-clip-m">${esc(nm.meta)}</div></div>`;
         }).join("") + `</div>` : `<div class="ed-bin-empty">${clips.length ? "No clips match." : "No clips yet. Recordings and replays show up here."}</div>`);
       const s = $("#edBinSearch", box);
       s.addEventListener("input", () => { ui.search = s.value; clearTimeout(s._t); s._t = setTimeout(() => { const pos = s.selectionStart; renderBin().then(() => { const n = $("#edBinSearch"); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }); }, 120); });
@@ -364,7 +586,7 @@
           : `<div class="ed-bin-empty">Photos, music and videos you add show up here.</div>`);
       $$("[data-pick]", box).forEach(b => b.addEventListener("click", () => E.native ? E.bridge().EditorPickMedia(b.dataset.pick) : E.toast("Media", "Needs the app")));
       $("[data-add-text]", box).addEventListener("click", () => E.addText());
-      $("[data-add-cap]", box).addEventListener("click", () => E.generateCaptions(selOne() && E.kind(selOne()) === "video" ? selOne() : null));
+      $("[data-add-cap]", box).addEventListener("click", () => E.generateCaptions(capItem(), ui.capSrc));
       $$(".ed-media", box).forEach(el => {
         const m = { kind: el.dataset.kind, path: el.dataset.path, dur: el.dataset.kind === "image" ? 5 : 10 };
         el.addEventListener("click", () => E.addMedia(m));
@@ -394,6 +616,15 @@
         });
       });
     }
+  }
+  /** A bin card's two short lines: the game, then "Replay · 14 Dec 14:13" (today: just the time). */
+  function clipLines(c) {
+    const p = SC.parseClip(c.name), kind = (c.edited ? "Edited" : SC.clipKind(c.name)) || "Recording";
+    const d = p.date || (c.modified ? new Date(c.modified) : null);
+    const today = d && d.toDateString() === new Date().toDateString();
+    const when = d ? (today ? "Today" : d.toLocaleDateString([], { day: "numeric", month: "short" })) + " · " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+    const title = p.game || String(c.name).replace(/\.[^.]+$/, "").replace(/_/g, " ");
+    return { title, meta: when, kind };
   }
   function relTime(ms) { const s = (Date.now() - (+ms || 0)) / 1000; if (s < 60) return "just now"; if (s < 3600) return Math.floor(s / 60) + " min ago"; if (s < 86400) return Math.floor(s / 3600) + " h ago"; return Math.floor(s / 86400) + " d ago"; }
   function onPicked(kind, paths) {
@@ -674,7 +905,7 @@
     E.variant = v;
     $$("#edVariant .seg-btn").forEach(b => b.classList.toggle("on", b.dataset.v === v));
     $("#edStage").classList.toggle("phone", v === "phone");
-    fitStage(); pv.invalidate(); renderInspector(); persistUi();
+    fitStage(); pv.invalidate(); renderInspector(); persistUi(); paintTools();
   }
   E.setVariant = setVariant;
 
@@ -690,6 +921,7 @@
       E.menu(r.left, r.bottom + 4, [
         [(ui.proxy ? "✓ " : "") + "Smooth playback (preview copies of clips)", () => { ui.proxy = !ui.proxy; pv.proxy = ui.proxy; saveUi(); pv.release(); prepareMedia(); pv.invalidate(); }],
         [(pv.quality < 1 ? "✓ " : "") + "Half-resolution preview (faster)", () => { pv.quality = pv.quality < 1 ? 1 : 0.5; fitStage(); }],
+        [(ui.grid ? "✓ " : "") + "Safe area and grid  (G)", toggleGrid],
         ["Keyboard shortcuts  (?)", showShortcuts],
       ]);
     });
@@ -729,15 +961,91 @@
     txt.textContent = (l.s > -69 ? l.s.toFixed(1) : "—") + " LUFS";
     fill.className = "ed-meter-fill" + (l.m > -6 ? " hot" : target != null && Math.abs(l.s - target) <= 2 ? " ok" : "");
   }
+  /** A drag on a splitter: rAF-batched moves (one layout per frame), capture, a "dragging" class while it lasts. */
+  function dragSplitter(sp, e, onMove, onEnd) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    sp.setPointerCapture(e.pointerId);
+    sp.classList.add("drag"); document.body.classList.add(sp.classList.contains("ed-split") ? "ed-resizing-row" : "ed-resizing-col");
+    let last = null, raf = 0;
+    const flush = () => { raf = 0; if (last) onMove(last); };
+    const move = (ev) => { last = ev; if (!raf) raf = requestAnimationFrame(flush); };
+    const up = () => {
+      sp.removeEventListener("pointermove", move); sp.removeEventListener("pointerup", up); sp.removeEventListener("pointercancel", up);
+      if (raf) { cancelAnimationFrame(raf); flush(); }
+      sp.classList.remove("drag"); document.body.classList.remove("ed-resizing-row", "ed-resizing-col");
+      onEnd && onEnd();
+    };
+    sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up); sp.addEventListener("pointercancel", up);
+  }
+  function tlMax() { const root = $(".ed-root"), top = $("#edTop"); return Math.max(PANEL.tl.min, (root ? root.clientHeight : innerHeight) - (top ? top.offsetHeight : 52) - 230); }
+  function setTlH(h) { ui.tlH = Math.round(clampN(h, PANEL.tl.min, tlMax())); const el = $("#edTl"); if (el) el.style.height = ui.tlH + "px"; }
   function wireSplit() {
     const sp = $("#edSplit");
     sp.addEventListener("pointerdown", (e) => {
-      sp.setPointerCapture(e.pointerId);
       const y0 = e.clientY, h0 = $("#edTl").getBoundingClientRect().height;
-      const move = (ev) => { ui.tlH = Math.max(150, Math.min(innerHeight - 260, h0 - (ev.clientY - y0))); $("#edTl").style.height = ui.tlH + "px"; };
-      const up = () => { sp.removeEventListener("pointermove", move); sp.removeEventListener("pointerup", up); saveUi(); };
-      sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up);
+      dragSplitter(sp, e, (ev) => setTlH(h0 - (ev.clientY - y0)), saveUi);
     });
+    sp.addEventListener("dblclick", () => { setTlH(PANEL.tl.def); saveUi(); });
+  }
+  E.setTimelineHeight = (h) => { setTlH(h); saveUi(); };
+  // ── side panels: drag their inner edges; the preview takes what is left (never under PREVIEW_MIN) ──
+  const SPLIT_W = 6;
+  /** Widths actually used: the saved ones, shrunk (down to their minimums) when the window can't fit them + the preview. */
+  function panelWidths() {
+    const body = $("#edBody"); const W = body ? body.clientWidth : innerWidth;
+    let b = ui.binW, i = ui.inspW;
+    const room = W - 2 * SPLIT_W - PREVIEW_MIN;
+    if (b + i > room) {
+      const over = b + i - room, sb = b - PANEL.bin.min, si = i - PANEL.insp.min;
+      const tot = Math.max(1, sb + si);
+      b = Math.max(PANEL.bin.min, b - over * sb / tot); i = Math.max(PANEL.insp.min, i - over * si / tot);
+    }
+    return { bin: Math.round(b), insp: Math.round(i), W };
+  }
+  function applyPanels() {
+    const body = $("#edBody"); if (!body) return;
+    const w = panelWidths();
+    const bv = w.bin + "px", iv = w.insp + "px";
+    if (body.style.getPropertyValue("--bin-w") !== bv) body.style.setProperty("--bin-w", bv);
+    if (body.style.getPropertyValue("--insp-w") !== iv) body.style.setProperty("--insp-w", iv);
+    const insp = $("#edInsp"); if (insp) insp.classList.toggle("narrow", w.insp < 300);
+  }
+  E.setPanelWidths = (bin, insp) => { if (bin != null) ui.binW = clampN(+bin, PANEL.bin.min, PANEL.bin.max); if (insp != null) ui.inspW = clampN(+insp, PANEL.insp.min, PANEL.insp.max); applyPanels(); saveUi(); return panelWidths(); };
+  E.panelWidths = panelWidths;
+  function wirePanels() {
+    for (const sp of $$(".ed-vsplit")) {
+      const side = sp.dataset.side;
+      sp.addEventListener("pointerdown", (e) => {
+        const x0 = e.clientX, w0 = panelWidths()[side];
+        const other = side === "bin" ? panelWidths().insp : panelWidths().bin;
+        dragSplitter(sp, e, (ev) => {
+          const dx = ev.clientX - x0;
+          const W = $("#edBody").clientWidth;
+          const cap = Math.min(PANEL[side].max, W - 2 * SPLIT_W - PREVIEW_MIN - other);
+          const v = Math.round(clampN(w0 + (side === "bin" ? dx : -dx), PANEL[side].min, Math.max(PANEL[side].min, cap)));
+          if (side === "bin") ui.binW = v; else ui.inspW = v;
+          applyPanels();
+        }, saveUi);
+      });
+      sp.addEventListener("dblclick", () => { if (side === "bin") ui.binW = PANEL.bin.def; else ui.inspW = PANEL.insp.def; applyPanels(); saveUi(); });
+    }
+    new ResizeObserver(() => applyPanels()).observe($("#edBody"));
+    applyPanels();
+    paintGrid();
+  }
+
+  // ── preview copies: a quiet note on the stage while they build ──
+  function paintProxyNote() {
+    const st = $("#edStage"); if (!st) return;
+    const list = ui.proxy ? pv.proxyBuilding().filter(b => E.items().some(i => i.src === b.path)) : [];
+    let n = $("#edProxyNote");
+    if (!list.length) { if (n) n.classList.remove("on"); return; }
+    if (!n) { n = document.createElement("div"); n.id = "edProxyNote"; n.className = "ed-proxy-note"; n.setAttribute("role", "status"); st.appendChild(n); }
+    const p = list.reduce((a, b) => a + b.p, 0) / list.length;
+    n.innerHTML = `<span class="ed-spin" aria-hidden="true"></span><span>Building preview${list.length > 1 ? " copies (" + list.length + ")" : ""} · ${Math.floor(p * 100)}%</span>`;
+    n.title = "Smooth-playback copies of your clips are being made. The originals play meanwhile; the export always uses the originals.";
+    n.classList.add("on");
   }
 
   // ── render preview (exact, smooth) ──
@@ -799,13 +1107,16 @@
   }
   // binding: key → {get, set(v, live)}
   function bind(key, get, set) { B[key] = { get, set }; return key; }
-  const sec = (id, title, body, open) => `<details class="ed-sec" data-sec="${id}"${open !== false ? " open" : ""}><summary>${esc(title)}</summary><div class="ed-sec-b">${body}</div></details>`;
+  const _secOpen = new Map();   // section id -> open, as the user left it (this session)
+  const sec = (id, title, body, open) => `<details class="ed-sec" data-sec="${id}"${(_secOpen.has(id) ? _secOpen.get(id) : open !== false) ? " open" : ""}><summary>${esc(title)}</summary><div class="ed-sec-b">${body}</div></details>`;
   const row = (label, ctl, tip) => `<div class="ed-row"${tip ? ` title="${esc(tip)}"` : ""}><span class="ed-lbl">${esc(label)}</span><span class="ed-ctl">${ctl}</span></div>`;
   const num = (key, step, min, max, unit) => `<span class="ed-num"><input class="ed-in" type="number" data-b="${key}" step="${step || 0.01}"${min != null ? ` min="${min}"` : ""}${max != null ? ` max="${max}"` : ""}>${unit ? `<i>${unit}</i>` : ""}</span>`;
   const range = (key, min, max, step) => `<input type="range" class="ed-range" data-b="${key}" min="${min}" max="${max}" step="${step}">`;
   const toggle = (key, label) => `<button class="toggle" role="switch" aria-checked="false" data-b="${key}" aria-label="${esc(label || key)}"></button>`;
   const color = (key) => `<input type="color" class="ed-color" data-b="${key}">`;
   const select = (key, opts) => `<select class="ed-sel" data-b="${key}">${opts.map(o => `<option value="${esc(o[0])}">${esc(o[1])}</option>`).join("")}</select>`;
+  /** An on/off chip (aria-pressed) — for short choices like B / I or Mic / Chat / Game. */
+  const chip = (key, html, label) => `<button class="ed-chip" aria-pressed="false" data-b="${key}" title="${esc(label)}" aria-label="${esc(label)}">${html}</button>`;
   const segb = (key, opts) => `<div class="seg ed-seg" data-b="${key}">${opts.map(o => `<button class="seg-btn" data-v="${esc(o[0])}" title="${esc(o[2] || o[1])}">${o[1]}</button>`).join("")}</div>`;
   const upd = (id, set, label, merge) => E.apply({ op: "update_item", id, set }, label, merge);
   const mk = (id, k) => "ins:" + id + ":" + k;
@@ -834,14 +1145,14 @@
         + row("Size", `${num("p.w", 2, 16, 8192)}<span class="ed-x">×</span>${num("p.h", 2, 16, 8192)}`, "Output size in pixels (the export can scale it down)")
         + row("Frame rate", select("p.fps", [["24", "24"], ["30", "30"], ["60", "60"], ["120", "120"], ["144", "144"]]))
         + row("Background", color("p.bg"), "Shown where nothing covers the canvas"))
-      + sec("sound", "Sound", row("Loudness", toggle("p.loud", "Level the loudness"), "Levels the whole export to a set loudness (like YouTube / Discord)")
-        + row("Target", select("p.lufs", [["-14", "-14 LUFS (YouTube, Spotify)"], ["-16", "-16 LUFS (podcasts, Apple)"], ["-23", "-23 LUFS (TV broadcast)"]]))
+      + sec("sound", "Sound", row("Loudness", toggle("p.loud", "Level the loudness"), "Levels the whole export to one loudness (like YouTube / Discord)")
+        + row("Target", select("p.lufs", [["-14", "−14 LUFS · YouTube"], ["-16", "−16 LUFS · Podcasts"], ["-23", "−23 LUFS · TV"]]), "-14: YouTube, Spotify, Discord · -16: podcasts, Apple · -23: TV broadcast")
         + `<div class="ed-hint">The meter under the preview shows the loudness while playing.</div>`)
-      + sec("phone", "Phone version (9:16)", row("Make a phone version", toggle("p.phone", "Phone version"), "Every export can also make a 9:16 copy for TikTok / Shorts")
-        + row("Full-frame clips", segb("p.phmode", [["crop", "Crop window", "Crop each clip to 9:16 (drag in the phone preview to pan)"], ["blur", "Blurred background", "Fit the whole picture over a blurred copy"]]))
+      + sec("phone", "Phone version (9:16)", row("Phone version", toggle("p.phone", "Make a phone version"), "Every export can also make a 9:16 copy for TikTok / Shorts")
+        + (E.hasPhone() ? row("Wide clips", segb("p.phmode", [["crop", "Crop", "Crop each full-frame clip to 9:16 (drag in the phone preview to pan)"], ["blur", "Blur fill", "Fit the whole picture over a blurred copy of itself"]]), "How full-frame clips fill the 9:16 picture") : "")
         + `<div class="ed-hint">Switch the preview to <b>Phone</b> to place things for the phone version. A clip's right-click menu has <b>Phone layout from two crops</b> (e.g. game on top, facecam below).</div>`)
-      + sec("markers", "Markers", (markers.length ? `<div class="ed-list">` + markers.map(m => `<div class="ed-li" data-mk="${esc(m.id)}"><span class="ed-dot" style="background:${esc(m.color || "#ffb030")}"></span><span class="ed-li-t">${E.fmt(m.t, true)}</span><span class="ed-li-n">${esc(m.label || "Marker")}</span><button class="ed-mini" data-mk-edit="${esc(m.id)}">Edit</button></div>`).join("") + `</div>` : `<div class="ed-hint">Press <b>M</b> (or double-click the ruler) to drop a marker at the playhead. Clip bookmarks show as yellow dots on clips.</div>`), markers.length > 0)
-      + sec("captions", "Captions", `<button class="gal-btn" data-act="gen-caps">${ICO.cc}<span>Generate captions</span></button><div class="ed-hint">Captions appear on their own track. Select a caption to edit its text, timing and style.</div>`, false)
+      + sec("markers", "Markers", (markers.length ? `<div class="ed-list">` + markers.map(m => `<div class="ed-li" data-mk="${esc(m.id)}"><span class="ed-dot" style="background:${esc(m.color || "#ffb030")}"></span><span class="ed-li-t">${E.fmt(m.t, true)}</span><span class="ed-li-n" title="${esc(m.label || "Marker")}">${esc(m.label || "Marker")}</span><button class="ed-mini" data-mk-edit="${esc(m.id)}">Edit</button></div>`).join("") + `</div>` : `<div class="ed-hint">Press <b>M</b> (or double-click the ruler) to drop a marker at the playhead. Clip bookmarks show as yellow dots on clips.</div>`), markers.length > 0)
+      + sec("captions", "Captions", capGenHtml(true) + `<div class="ed-hint">Captions appear on their own track. Select a caption to edit its text, timing and style.</div>`, false)
       + sec("keys", "Shortcuts", shortcutsHtml(), false);
   }
   function markerPanel() {
@@ -875,8 +1186,12 @@
   }
   function visualPanel(it) {
     const k = E.kind(it), V = E.variant;
-    const title = k === "video" ? (it.name || (it.clip && SC ? SC.clipTitle(it.clip) : E.fileName(it.src))) : k === "image" ? E.fileName(it.src) : "Text";
-    let h = `<div class="ed-insp-h"><span class="ed-kind ${k}">${k === "video" ? "Clip" : k === "image" ? "Photo" : "Text"}</span>${esc(title || "")}</div>`;
+    // a library clip reads as "Game" over "Replay · 18 Dec · 01:01" (the file name is in the tooltip)
+    let title, sub = "", full = "";
+    const stem = it.clip ? String(it.clip).replace(/\.[^.]+$/, "") : "";
+    if (k === "video" && it.clip && SC && (!it.name || it.name === stem)) { const l = clipLines({ name: it.clip }); title = l.title; sub = [l.kind, l.meta].filter(Boolean).join(" · "); full = it.clip; }
+    else { title = k === "video" ? (it.name || E.fileName(it.src)) : k === "image" ? E.fileName(it.src) : "Text"; full = it.src || ""; }
+    let h = `<div class="ed-insp-h"${full ? ` title="${esc(full)}"` : ""}><span class="ed-kind ${k}">${k === "video" ? "Clip" : k === "image" ? "Photo" : "Text"}</span><span class="ed-insp-t"><span>${esc(title || "")}</span>${sub ? `<span class="ed-insp-sub">${esc(sub)}</span>` : ""}</span></div>`;
     if (V === "phone") h += `<div class="ed-note">Editing the <b>phone version</b> — position and crop changes here only affect the 9:16 export.</div>`;
     if (k === "text") h += textSection(it);
     h += sec("time", "Timing", timingRows(it));
@@ -886,8 +1201,9 @@
     h += kfSection(it);
     h += transSection(it);
     if (k === "video") h += audioSection(it);
+    if (k === "video") h += sec("captions", "Captions", capGenHtml(true) + `<div class="ed-hint">Makes captions from this clip's sound, timed word by word.</div>`, false);
     if (E.hasPhone() || k === "video") h += phoneSection(it);
-    h += `<div class="ed-btnrow"><button class="gal-btn" data-act="split" title="Split at the playhead (S)">Split</button><button class="gal-btn" data-act="dup" title="Ctrl+D">Duplicate</button><button class="gal-btn" data-act="del" title="Delete">Delete</button></div>`;
+    h += `<div class="ed-btnrow ed-btnrow-even"><button class="gal-btn" data-act="split" title="Split at the playhead (S)">Split</button><button class="gal-btn" data-act="dup" title="Ctrl+D">Duplicate</button><button class="gal-btn" data-act="del" title="Delete">Delete</button></div>`;
     return h;
   }
   function textSection(it) {
@@ -912,7 +1228,7 @@
     return sec("text", "Text", `<textarea class="ed-ta" data-b="text.value" rows="3" spellcheck="true" placeholder="Type your text"></textarea>`
       + row("Font", select("text.font", FONTS.map(f => [f, f])))
       + row("Size", range("text.size", 0.02, 0.3, 0.005), "Relative to the canvas — stays readable in the phone version")
-      + row("Style", `<span class="ed-inline-ctl">${toggle("text.bold", "Bold")}<b>B</b>${toggle("text.italic", "Italic")}<i>I</i></span>`)
+      + row("Style", `<span class="ed-chips">${chip("text.bold", "<b>B</b>", "Bold")}${chip("text.italic", "<i>I</i>", "Italic")}</span>`)
       + row("Colour", color("text.color"))
       + row("Align", segb("text.align", [["left", "Left"], ["center", "Centre"], ["right", "Right"]]))
       + row("Vertical", segb("text.valign", [["top", "Top"], ["middle", "Middle"], ["bottom", "Bottom"]]))
@@ -933,7 +1249,7 @@
     }).join("");
     return sec("speed", "Speed", row("Speed", select("speed", [["0.25", "0.25× slow-mo"], ["0.5", "0.5× slow-mo"], ["0.75", "0.75×"], ["1", "1× normal"], ["1.5", "1.5×"], ["2", "2× fast"], ["4", "4× fast"]]), "Changes the clip's length")
       + row("", range("speedr", 0.1, 4, 0.05))
-      + row("Smooth slow-mo", segb("interp", [["none", "Off", "Repeat frames (sharp)"], ["blend", "Blend", "Blend neighbouring frames"], ["mci", "Motion", "Make in-between frames from motion (slowest export)"]]))
+      + row("Smoothing", segb("interp", [["none", "Off", "Repeat frames (sharp)"], ["blend", "Blend", "Blend neighbouring frames"], ["mci", "Motion", "Make in-between frames from motion (slowest export)"]]), "How slow motion fills the frames in between")
       + `<div class="ed-sub">Speed ramp${ramp.length ? "" : " <span class='ed-hint-inline'>— speed changes over time</span>"}</div>`
       + (ramp.length ? `<div class="ed-ramp-h"><span>At</span><span>Speed</span><span>Curve</span></div>` + rampRows : "")
       + `<div class="ed-btnrow"><button class="ed-mini" data-act="ramp-add" title="Add a ramp point at the playhead">+ Point at playhead</button><button class="ed-mini" data-act="ramp-slowmid" title="Normal → slow-mo in the middle → normal">Slow-mo moment</button>${ramp.length ? `<button class="ed-mini" data-act="ramp-clear">Clear ramp</button>` : ""}</div>`, !!(it.ramp && it.ramp.length) || (it.speed && it.speed !== 1));
@@ -978,8 +1294,8 @@
     const cropOf = () => E.geom(it, Math.max(0, Math.min(it.dur, pv.now() - it.start)), V).crop;
     for (const k of ["x", "y", "w", "h"]) bind("crop." + k, () => Math.round(cropOf()[k] * 1000) / 10, (v) => { const c = Object.assign({}, cropOf(), { [k]: Math.max(0, Math.min(1, +v / 100)) }); c.w = Math.min(c.w, 1 - c.x); c.h = Math.min(c.h, 1 - c.y); return commitGeom(it, "crop", { x: r4(c.x), y: r4(c.y), w: r4(c.w), h: r4(c.h) }, Math.max(0, pv.now() - it.start)); });
     bind("cropAspect", () => ui.cropAspect, (v) => { ui.cropAspect = v; if (v !== "free") applyCropAspect(it, v); });
-    return sec("crop", "Crop", `<div class="ed-btnrow"><button class="gal-btn${ui.crop ? " primary" : ""}" data-act="crop">${ui.crop ? "Done cropping" : "Crop in the preview"}</button><button class="ed-mini" data-act="crop-reset">Reset</button></div>`
-      + row("Shape", segb("cropAspect", [["free", "Free"], ["canvas", "Canvas"], ["16:9", "16:9"], ["21:9", "21:9"], ["9:16", "9:16"], ["1:1", "1:1"], ["4:3", "4:3"]]))
+    return sec("crop", "Crop", `<div class="ed-btnrow"><button class="gal-btn${ui.crop ? " primary" : ""}" data-act="crop">${ui.crop ? "Done cropping" : "Crop in the preview"}</button><button class="gal-btn" data-act="crop-reset">Reset</button></div>`
+      + row("Shape", select("cropAspect", [["free", "Free"], ["canvas", "Same as canvas"], ["16:9", "16:9"], ["21:9", "21:9"], ["9:16", "9:16"], ["1:1", "1:1"], ["4:3", "4:3"]]), "Keeps the crop window to this shape")
       + row("X / Y", `${num("crop.x", 0.5, 0, 100)}${num("crop.y", 0.5, 0, 100, "%")}`)
       + row("W / H", `${num("crop.w", 0.5, 1, 100)}${num("crop.h", 0.5, 1, 100, "%")}`), ui.crop || !E.isFull(it.crop));
   }
@@ -1003,7 +1319,7 @@
     return sec("kf", "Keyframes (zoom / pan)", `<div class="ed-hint">Keyframes animate position, crop (zoom / pan) and opacity. With keyframes on, moving or cropping in the preview sets a keyframe at the playhead.</div>`
       + `<div class="ed-btnrow"><button class="ed-mini" data-kf-add="box" title="Keyframe the position here (Shift+K)">◆ Position</button><button class="ed-mini" data-kf-add="crop" title="Keyframe the crop here — zoom / pan">◆ Zoom / pan</button><button class="ed-mini" data-kf-add="opacity" title="Keyframe the opacity here">◆ Opacity</button></div>`
       + `<div class="ed-btnrow"><button class="ed-mini" data-act="zoom-in" title="Slow zoom in over the whole item">Ken Burns zoom in</button><button class="ed-mini" data-act="zoom-punch" title="Quick punch-in at the playhead">Punch in here</button></div>`
-      + row("Next keyframe curve", select("kfEase", EASES))
+      + row("Curve", select("kfEase", EASES), "The curve of the next keyframe you set")
       + (list.length ? `<div class="ed-list">` + list.map(({ p, k }) => `<div class="ed-li${Math.abs(k.t - lt) < 0.02 ? " on" : ""}"><span class="ed-kf-dot ${p}">◆</span><span class="ed-li-t">${E.fmt(it.start + k.t, true)}</span><span class="ed-li-n">${name[p]} · ${esc((EASES.find(e => e[0] === k.ease) || ["", "Linear"])[1])}</span><button class="ed-mini" data-kf-go="${k.t}">Go</button><button class="ed-mini" data-kf-del="${p}|${k.t}">✕</button></div>`).join("") + `</div>` : ""), !!it.kf);
   }
   function transSection(it) {
@@ -1027,7 +1343,7 @@
   function phoneSection(it) {
     const pvn = it.variants && it.variants.phone, hidden = !!(pvn && pvn.hidden);
     bind("ph.hide", () => hidden, (v) => upd(it.id, { variants: { phone: { hidden: v } } }, v ? "Hide in phone version" : "Show in phone version"));
-    return sec("phone", "Phone version", (E.hasPhone() ? row("Hide in phone version", toggle("ph.hide", "Hide in phone version")) : "")
+    return sec("phone", "Phone version", (E.hasPhone() ? row("Hide in phone", toggle("ph.hide", "Hide in the phone version"), "Leave this item out of the 9:16 version") : "")
       + `<div class="ed-btnrow">${E.kind(it) === "video" ? `<button class="ed-mini" data-act="phone-two" title="Top half = one crop, bottom half = another crop of this clip (e.g. game + facecam)">Phone layout from two crops</button>` : ""}`
       + `${E.variant === "main" ? `<button class="ed-mini" data-act="phone-edit">Edit in phone preview</button>` : ""}${pvn && (pvn.box || pvn.crop) ? `<button class="ed-mini" data-act="phone-reset">Reset phone layout</button>` : ""}</div>`
       + (it.phonePair ? `<div class="ed-hint">This is the bottom crop of a phone layout — it only shows in the phone version.</div>` : ""), E.variant === "phone" || !!pvn);
@@ -1042,12 +1358,12 @@
     bind("duck.db", () => d.db == null ? -12 : +d.db, (v) => upd(it.id, { duck: { db: +v } }, "Ducking amount", mk(it.id, "ddb")));
     bind("duck.attack", () => d.attack || 80, (v) => upd(it.id, { duck: { attack: +v } }, "Ducking speed"));
     bind("duck.release", () => d.release || 400, (v) => upd(it.id, { duck: { release: +v } }, "Ducking speed"));
-    return `<div class="ed-insp-h"><span class="ed-kind audio">Music</span>${esc(it.name || E.fileName(it.src))}</div>`
+    return `<div class="ed-insp-h" title="${esc(it.src || "")}"><span class="ed-kind audio">Music</span><span class="ed-insp-t"><span>${esc(it.name || E.fileName(it.src))}</span></span></div>`
       + sec("m", "Music", row("Volume", range("vol", 0, 2, 0.01)) + timingRows(it) + row("Fade in / out", `${num("mfadeIn", 0.1, 0)}${num("mfadeOut", 0.1, 0, null, "s")}`))
-      + sec("duck", "Ducking", row("Lower under voices", toggle("duck.on", "Ducking"), "Turns the music down while someone talks")
-        + (d.on ? row("Listen to", `<span class="ed-inline-ctl">${toggle("duck.by.mic", "Mic")}Mic ${toggle("duck.by.chat", "Chat")}Chat ${toggle("duck.by.game", "Game")}Game</span>`)
+      + sec("duck", "Ducking", row("Duck music", toggle("duck.on", "Lower the music under voices"), "Turns the music down while someone talks")
+        + (d.on ? row("Listen to", `<span class="ed-chips">${chip("duck.by.mic", "Mic", "Duck under the mic")}${chip("duck.by.chat", "Chat", "Duck under voice chat")}${chip("duck.by.game", "Game", "Duck under the game sound")}</span>`)
           + row("Lower by", `${range("duck.db", -30, -3, 1)}<span class="ed-val" data-show="duck.db"></span>`)
-          + row("Down / back up", `${num("duck.attack", 10, 10, 2000)}${num("duck.release", 10, 50, 5000, "ms")}`) : "")
+          + row("Down / up", `${num("duck.attack", 10, 10, 2000)}${num("duck.release", 10, 50, 5000, "ms")}`, "How fast the music goes down and comes back (milliseconds)") : "")
         + `<div class="ed-hint">The preview plays the ducking too.</div>`)
       + `<div class="ed-btnrow"><button class="gal-btn" data-act="split">Split</button><button class="gal-btn" data-act="dup">Duplicate</button><button class="gal-btn" data-act="del">Delete</button></div>`;
   }
@@ -1070,7 +1386,7 @@
     bind("cs.align", () => st.align || "center", (v) => sset({ align: v }, "Caption align"));
     bind("cs.hl", () => !!st.highlight, (v) => sset({ highlight: v ? "#ffd23f" : "" }, "Word highlight"));
     bind("cs.hlc", () => st.highlight || "#ffd23f", (v) => sset({ highlight: v }, "Highlight colour", mk(tr.id, "chl")));
-    return `<div class="ed-insp-h"><span class="ed-kind caption">Caption</span>${esc((c.text || "").slice(0, 40))}</div>`
+    return `<div class="ed-insp-h"><span class="ed-kind caption">Caption</span><span class="ed-insp-t"><span>${esc((c.text || "").length > 60 ? c.text.slice(0, 58) + "…" : (c.text || ""))}</span></span></div>`
       + sec("cap", "Caption", `<textarea class="ed-ta" data-b="cap.text" rows="3" placeholder="What is said"></textarea>`
         + row("Start", num("cap.start", 0.01, 0, null, "s")) + row("Length", num("cap.dur", 0.01, 0.05, null, "s"))
         + (c.words && c.words.length ? `<div class="ed-hint">${c.words.length} timed words (editing the text drops the word timing).</div>` : "")
@@ -1079,12 +1395,13 @@
         + row("Outline", `<span class="ed-inline-ctl">${toggle("cs.ol", "Outline")}${(st.outline || {}).on ? color("cs.olc") : ""}</span>`)
         + row("Box behind", `<span class="ed-inline-ctl">${toggle("cs.bg", "Box")}${(st.bg || {}).on ? range("cs.bgo", 0, 1, 0.05) : ""}</span>`)
         + row("Height", range("cs.y", 0.08, 0.95, 0.01)) + row("Align", segb("cs.align", [["left", "Left"], ["center", "Centre"], ["right", "Right"]]))
-        + row("Highlight words", `<span class="ed-inline-ctl">${toggle("cs.hl", "Highlight the spoken word")}${st.highlight ? color("cs.hlc") : ""}</span>`, "Colours the word being said (needs timed words from auto-captions)"));
+        + row("Highlight", `<span class="ed-inline-ctl">${toggle("cs.hl", "Highlight the spoken word")}${st.highlight ? color("cs.hlc") : ""}</span>`, "Colours the word being said (needs timed words from auto-captions)"));
   }
   const r3 = (v) => Math.round((+v || 0) * 1000) / 1000;
 
   function setCtl(el, v) {
     if (el.classList.contains("toggle")) el.setAttribute("aria-checked", String(!!v));
+    else if (el.classList.contains("ed-chip")) el.setAttribute("aria-pressed", String(!!v));
     else if (el.classList.contains("seg")) $$(".seg-btn", el).forEach(b => b.classList.toggle("on", b.dataset.v === String(v)));
     else if (el.type === "color") { if (/^#[0-9a-f]{6}$/i.test(v)) el.value = v; }
     else if (el.type === "number") { el.value = typeof v === "number" ? String(Math.round(v * 1000) / 1000) : v; }
@@ -1104,6 +1421,7 @@
     for (const el of $$("[data-b]", box)) {
       const b = B[el.dataset.b]; if (!b) continue;
       if (el.classList.contains("toggle")) el.addEventListener("click", () => { const v = el.getAttribute("aria-checked") !== "true"; el.setAttribute("aria-checked", String(v)); b.set(v); });
+      else if (el.classList.contains("ed-chip")) el.addEventListener("click", () => { const v = el.getAttribute("aria-pressed") !== "true"; el.setAttribute("aria-pressed", String(v)); b.set(v); });
       else if (el.classList.contains("seg")) el.addEventListener("click", (e) => { const s = e.target.closest(".seg-btn"); if (!s) return; setCtl(el, s.dataset.v); b.set(s.dataset.v); });
       else if (el.type === "range") {
         el.addEventListener("input", () => { b.set(el.value, true); if (SC) SC.paintRangeFills(el.parentNode); });
@@ -1117,7 +1435,8 @@
         el.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") el.blur(); if (e.key === "Escape") { setCtl(el, b.get()); el.blur(); } });
       }
     }
-    box.addEventListener("click", onInspClick);
+    for (const s of $$("details.ed-sec > summary", box)) s.addEventListener("click", () => { const d = s.parentNode; _secOpen.set(d.dataset.sec, !d.open); });   // only what the user opens / closes
+    if (!box._wired) { box._wired = true; box.addEventListener("click", onInspClick); }
   }
   async function onInspClick(e) {
     const t = e.target.closest("button"); if (!t) return;
@@ -1133,7 +1452,8 @@
       case "dup": if (ids.length) E.apply({ op: "duplicate_items", ids }, "Duplicate"); break;
       case "split": splitAtPlayhead(); break;
       case "del-marker": if (E.selMarker) { E.apply({ op: "delete_marker", id: E.selMarker }); E.selMarker = null; } break;
-      case "gen-caps": E.generateCaptions(E.items().find(i => E.kind(i) === "video")); break;
+      case "gen-caps": E.generateCaptions(it && E.kind(it) === "video" ? it : capItem(), ui.capSrc); break;
+      case "cap-cancel": E.cancelCaptions(); break;
       case "crop": ui.crop = !ui.crop; renderOverlay(); renderInspector(); break;
       case "crop-reset": if (it) commitGeom(it, "crop", { x: 0, y: 0, w: 1, h: 1 }, Math.max(0, pv.now() - it.start)); break;
       case "phone-two": if (it) { const r = await E.apply({ op: "phone_layout", id: it.id }, "Phone layout"); if (r && r.ok) setVariant("phone"); } break;
@@ -1157,8 +1477,7 @@
   // ── edit commands ──
   function splitAtPlayhead() {
     const T = E.snapFrame(pv.now());
-    let targets = selItems().filter(i => T > i.start + 0.02 && T < E.end(i) - 0.02);
-    if (!targets.length) targets = [...E.items(), ...E.tracks().filter(t => t.kind === "captions").flatMap(t => t.items || [])].filter(i => { const tr = E.track(i.__cap || i.track); return tr && !tr.locked && T > i.start + 0.02 && T < E.end(i) - 0.02; });
+    const targets = splitTargets();
     if (!targets.length) { E.toast("Split", "Nothing under the playhead to split."); return; }
     E.apply(targets.map(i => ({ op: "split_item", id: i.id, t: T })), "Split");
   }
@@ -1200,7 +1519,7 @@
       + `<span class="exp-lbl">FPS</span>` + seg("fps", ch.fps)
       + `</div>`
       + `<div class="ed-exp-opts">${sw("loud", "Level loudness to " + (lo.lufs || -14) + " LUFS", "Same loudness as YouTube / Spotify")}${sw("phone", "Also make a phone version (9:16)", "A second file for TikTok / Shorts / Reels")}</div>`
-      + `<div class="ed-exp-phone" ${sel.phone ? "" : "hidden"}><span class="exp-lbl">Phone: full-frame clips</span>` + seg("mode", [{ v: "crop", label: "Crop window per clip" }, { v: "blur", label: "Blurred background" }]) + `</div>`
+      + `<div class="ed-exp-phone" ${sel.phone ? "" : "hidden"}><span class="exp-lbl">Phone: wide clips</span>` + seg("mode", [{ v: "crop", label: "Crop to 9:16" }, { v: "blur", label: "Blurred fill" }]) + `</div>`
       + `<div class="ed-exp-path"><span class="exp-lbl">Save to</span><span class="ed-exp-file" id="edExpFile">Videos\\Sparta Clips\\Exports</span><button class="tiny-btn" id="edExpBrowse">Choose…</button></div>`
       + `<div class="exp-note" id="edExpNote"></div>`,
       [["Cancel", "", null], ["Export", "primary", () => {
@@ -1214,7 +1533,7 @@
     const note = $("#edExpNote", ov);
     const refresh = () => {
       $(".ed-exp-phone", ov).hidden = !sel.phone;
-      note.textContent = (sel.codec === "hevc" ? "HEVC files are about half the size; some older players can't open them. " : "") + (sel.phone ? "The phone version is saved next to it as “… (phone)”." : "");
+      note.textContent = (sel.codec === "hevc" ? "HEVC files are about half the size; some older players can't open them. " : "") + (sel.phone ? "One render makes both: the phone version is saved next to it as “….phone." + sel.format + "”." : "");
     };
     $$(".exp-seg", ov).forEach(s => s.addEventListener("click", (e) => {
       const b = e.target.closest(".share-opt"); if (!b) return;
@@ -1287,16 +1606,27 @@
   function renderQueue() {
     if (!_queueEl) return;
     const list = _jobs.slice().reverse();
-    _queueEl.innerHTML = `<div class="ed-q-h"><b>Render queue</b>${list.some(j => j.state === "done" || j.state === "failed" || j.state === "cancelled") ? `<button class="ed-mini" data-q="clear">Clear finished</button>` : ""}</div>`
-      + (list.length ? list.map(j => `<div class="ed-q-row ${j.state}"><div class="ed-q-top"><span class="ed-q-l">${esc(j.label)}</span><span class="ed-q-s">${({ queued: "Waiting", running: Math.floor((j.progress || 0) * 100) + "%", done: "Done", failed: "Failed", cancelled: "Cancelled" })[j.state] || j.state}</span></div>`
-        + (j.state === "running" ? `<div class="ed-q-bar"><div style="width:${((j.progress || 0) * 100).toFixed(1)}%"></div></div>` : "")
-        + `<div class="ed-q-sub">${esc((j.outputs && j.outputs.length ? j.outputs : [j.opts && j.opts.path].filter(Boolean)).map(E.fileName).join(" + "))}${j.encoder ? " · " + esc(j.encoder) : ""}${j.error ? " · " + esc(j.error) : ""}</div>`
-        + `<div class="ed-q-act">${j.state === "running" || j.state === "queued" ? `<button class="ed-mini" data-q="cancel" data-id="${j.id}">Cancel</button>` : ""}${j.state === "done" && j.outputs && j.outputs[0] ? `<button class="ed-mini" data-q="show" data-p="${esc(j.outputs[0])}">Show in folder</button>` : ""}</div></div>`).join("")
-        : `<div class="ed-bin-empty">No exports yet. Export adds a job here; you can keep editing while it renders.</div>`);
+    const active = (j) => j.state === "running" || j.state === "queued";
+    const STATE = { queued: "Waiting", done: "Done", failed: "Failed", cancelled: "Cancelled" };
+    const files = (j) => (j.outputs && j.outputs.length ? j.outputs : (j.planned && j.planned.length ? j.planned : [j.opts && j.opts.path].filter(Boolean)));
+    const xIco = svg('<path d="M6 6l12 12M18 6L6 18"/>', 12);
+    _queueEl.innerHTML = `<div class="ed-q-h"><span class="ed-q-title">Render queue</span>${list.some(j => !active(j)) ? `<button class="ed-mini" data-q="clear">Clear finished</button>` : ""}</div>`
+      + `<div class="ed-q-list">` + (list.length ? list.map(j => {
+        const pct = Math.floor((j.progress || 0) * 100);
+        const part = j.state === "running" && j.opts && j.opts.phone ? (j.current === "phone" ? "Phone version · " : "PC version · ") : "";
+        const status = j.state === "running" ? part + pct + "%" : (STATE[j.state] || j.state);
+        return `<div class="ed-q-row ${esc(j.state)}" data-id="${esc(j.id)}"><div class="ed-q-top"><span class="ed-q-l" title="${esc(j.label)}">${esc(j.label)}</span><span class="ed-q-s">${esc(status)}</span>`
+          + (active(j) ? "" : `<button class="ed-q-x" data-q="remove" data-id="${esc(j.id)}" title="Remove from the list (the file stays)" aria-label="Remove from the list">${xIco}</button>`) + `</div>`
+          + (j.state === "running" ? `<div class="ed-q-bar"><div style="width:${((j.progress || 0) * 100).toFixed(1)}%"></div></div>` : "")
+          + `<div class="ed-q-sub">${files(j).map(p => `<span class="ed-q-f" title="${esc(p)}">${esc(E.fileName(p))}</span>`).join("")}</div>`
+          + `<div class="ed-q-meta">${[j.encoder ? "Encoder: " + j.encoder : "", j.error ? j.error : ""].filter(Boolean).map(esc).join(" · ")}</div>`
+          + `<div class="ed-q-act">${active(j) ? `<button class="ed-mini" data-q="cancel" data-id="${esc(j.id)}">Cancel</button>` : ""}${j.state === "done" && j.outputs && j.outputs[0] ? `<button class="ed-mini" data-q="show" data-p="${esc(j.outputs[0])}">Show in folder</button>` : ""}</div></div>`;
+      }).join("") : `<div class="ed-bin-empty">No exports yet. Export adds a job here; you can keep editing while it renders.</div>`) + `</div>`;
     $$("[data-q]", _queueEl).forEach(b => b.addEventListener("click", () => {
       const q = b.dataset.q;
       if (q === "clear") E.call("EditorClearJobs");
       if (q === "cancel") E.call("EditorCancelJob", b.dataset.id);
+      if (q === "remove") E.call("EditorRemoveJob", b.dataset.id);
       if (q === "show") E.bridge() && E.bridge().RevealFile(b.dataset.p);
     }));
   }
@@ -1337,8 +1667,11 @@
 
   // ── keyboard ──
   function shortcutsHtml() {
-    const k = [["Space", "Play / pause"], ["J / K / L", "Back 1 s · pause · play"], ["← / →", "One frame (Shift = 1 s)"], ["↑ / ↓", "Previous / next edit point"], ["Home / End", "Start / end"], ["S or Ctrl+B", "Split at the playhead"], ["Delete", "Delete the selection"], ["Ctrl+D", "Duplicate"], ["Ctrl+Z / Ctrl+Y", "Undo / redo"], ["Ctrl+A", "Select all"], ["Ctrl+← / →", "Nudge one frame (Shift = 10)"], ["V / C", "Select / razor tool"], ["N", "Snapping on / off (Alt = off while dragging)"], ["M", "Marker at the playhead"], ["T", "Add text"], ["Shift+K", "Keyframe the position"], ["P", "Main / phone preview"], ["Ctrl+wheel, Ctrl + / -", "Zoom the timeline"], ["Shift+Z", "Fit the project"], ["Ctrl+E", "Export"], ["Esc", "Clear the selection / stop cropping"]];
-    return `<div class="ed-keys">` + k.map(([a, b]) => `<kbd>${esc(a)}</kbd><span>${esc(b)}</span>`).join("") + `</div>`;
+    const k = [[["Space"], "Play / pause"], [["J", "K", "L"], "Back 1 s · pause · play"], [["←", "→"], "One frame (Shift: 1 s)"], [["↑", "↓"], "Previous / next edit point"], [["Home", "End"], "Start / end"],
+      [["S"], "Split at the playhead (also Ctrl+B)"], [["Del"], "Delete the selection"], [["Shift+Del"], "Ripple delete (close the gap)"], [["Ctrl+D"], "Duplicate"], [["Ctrl+Z", "Ctrl+Y"], "Undo / redo"], [["Ctrl+A"], "Select all"],
+      [["Ctrl+←", "Ctrl+→"], "Nudge one frame (Shift: 10)"], [["V", "C"], "Select / razor tool"], [["N"], "Snapping (Alt: off while dragging)"], [["M"], "Marker at the playhead"], [["T"], "Add text"],
+      [["Shift+K"], "Keyframe the position"], [["P"], "Main / phone preview"], [["G"], "Safe area and grid"], [["Ctrl+=", "Ctrl+−"], "Zoom the timeline (also Ctrl+wheel)"], [["Shift+Z"], "Fit the project"], [["Ctrl+E"], "Export"], [["Esc"], "Clear the selection / stop cropping"]];
+    return `<table class="ed-keys"><tbody>` + k.map(([keys, d]) => `<tr><th scope="row">${keys.map(x => `<kbd>${esc(x)}</kbd>`).join("")}</th><td>${esc(d)}</td></tr>`).join("") + `</tbody></table>`;
   }
   function showShortcuts() { modal("Keyboard shortcuts", shortcutsHtml(), [["Close", "primary", null]]); }
   function onKey(e) {
@@ -1371,7 +1704,9 @@
     else if (k === "Home") transport("start");
     else if (k === "End") transport("end");
     else if (k === "s" || k === "S") splitAtPlayhead();
-    else if (k === "Delete" || k === "Backspace") { if (E.sel.size) E.apply({ op: "delete_items", ids: [...E.sel] }); else if (E.selMarker) { E.apply({ op: "delete_marker", id: E.selMarker }); E.selMarker = null; } }
+    else if ((k === "Delete" || k === "Backspace") && shift) rippleDelete();
+    else if (k === "Delete" || k === "Backspace") deleteSel();
+    else if (k === "g" || k === "G") toggleGrid();
     else if (k === "Escape") { if (ui.crop) { ui.crop = false; renderInspector(); renderOverlay(); } else { E.sel.clear(); E.selMarker = null; E.emitSel(); } closeMenu(); }
     else if (k === "v" || k === "V") tl.setTool("select");
     else if (k === "c" || k === "C") tl.setTool("razor");

@@ -72,8 +72,8 @@
     tl.canvas.style.width = tl.W + "px"; tl.canvas.style.height = tl.H + "px";
     clampScroll(); tl.invalidate();
   }
-  tl.setTool = (t) => { tl.tool = t; tl.host.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("on", b.dataset.tool === t)); tl.canvas.style.cursor = t === "razor" ? "crosshair" : ""; };
-  tl.setSnap = (on) => { tl.snap = on; tl.host.querySelector("[data-snap]").classList.toggle("on", on); E.toast && E.toast(on ? "Snapping on" : "Snapping off"); };
+  tl.setTool = (t) => { tl.tool = t; tl.host.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("on", b.dataset.tool === t)); tl.canvas.style.cursor = t === "razor" ? "crosshair" : ""; E.paintTools && E.paintTools(); };
+  tl.setSnap = (on) => { tl.snap = on; tl.host.querySelector("[data-snap]").classList.toggle("on", on); E.toast && E.toast(on ? "Snapping on" : "Snapping off"); E.paintTools && E.paintTools(); };
 
   // ── zoom / scroll ──
   const MIN_PPS = 0.5, MAX_PPS = 2400;
@@ -423,6 +423,7 @@
         items.push(["Add keyframe here  (Shift+K)", () => E.addKeyframeAt && E.addKeyframeAt(h.it, t)]);
       }
       items.push(["Delete  (Del)", () => E.apply({ op: "delete_items", ids })]);
+      if (E.rippleDelete) items.push(["Ripple delete  (Shift+Del)", () => E.rippleDelete()]);
     } else {
       items.push(["Add marker here  (M)", () => E.apply({ op: "add_marker", t }, "Add marker")]);
       items.push(["Add text here  (T)", () => E.addText && E.addText(t)]);
