@@ -142,6 +142,10 @@ namespace SpartaClips
         public static bool AutoUpdate() => (bool?)Settings()["autoUpdate"] ?? true;   // check GitHub for new builds + ask before installing
         /// <summary>Gallery / editor bin: play a small preview of a clip while the mouse is over its card (default on).</summary>
         public static bool HoverPreviews() => (bool?)Settings()["hoverPreviews"] ?? true;
+        /// <summary>Editor: automatic captions (speech recognition on this PC, a one-time ~205 MB download). Off for new
+        /// users; with nothing saved yet it is on only when the speech model is already on disk (an earlier version
+        /// downloaded it), so that user keeps it.</summary>
+        public static bool AutoCaptions() => (bool?)Settings()["autoCaptions"] ?? EditorTranscriber.Ready;
 
         // ── Per-game capture profiles: override fps/bitrate/resolution for games whose title/exe CONTAINS "match"
         //    (case-insensitive). Applied at full-recording start only; the replay ring stays on the global settings. ──

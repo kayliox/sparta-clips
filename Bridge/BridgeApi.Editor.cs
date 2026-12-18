@@ -186,6 +186,62 @@ namespace SpartaClips
         public bool EditorCancelCaptions() => EditorCaptionsGen.Cancel();
         public bool EditorCaptionsReady() => EditorTranscriber.Ready;
 
+        // ── Settings > Automatic captions (off by default; the speech model is downloaded only when it is on) ──
+        private static JObject SpeechInfo() => new JObject
+        {
+            ["enabled"] = EditorCaptionsGen.Enabled, ["onDisk"] = EditorTranscriber.Ready, ["bytes"] = EditorTranscriber.DiskBytes(),
+            ["downloadBytes"] = EditorTranscriber.DownloadBytes, ["installing"] = EditorTranscriber.Installing,
+            ["downloads"] = EditorTranscriber.DownloadsStarted, ["busy"] = EditorCaptionsGen.Busy,
+        };
+        public string EditorSpeechModelInfo() => SpeechInfo().ToString(Formatting.None);
+        /// <summary>The window's setting (state.settings.autoCaptions). Turning it off stops nothing that runs, but no
+        /// new download or recognition starts.</summary>
+        public string EditorSetAutoCaptions(bool on) { EditorCaptionsGen.EnabledOverride = on; return SpeechInfo().ToString(Formatting.None); }
+        /// <summary>Download the speech tools now (only when the setting is on). Progress → window.onSpeechModel(state, p, info)
+        /// with state "download" | "done" | "failed".</summary>
+        public bool EditorInstallSpeechModel()
+        {
+            if (!EditorCaptionsGen.Enabled) return false;
+            Task.Run(async () =>
+            {
+                void Say(string st, double p) => PostToWeb("window.onSpeechModel && window.onSpeechModel(" + JsonConvert.SerializeObject(st) + "," + Math.Round(p, 3).ToString(System.Globalization.CultureInfo.InvariantCulture) + "," + SpeechInfo().ToString(Formatting.None) + ")");
+                double last = -1; var gate = new object();
+                // reported in order on the download thread (Progress<T> would post them out of order); never goes back
+                var prog = new SpeechProgress(v => { lock (gate) { if (v < 1 && v - last < 0.01) return; if (v <= last) return; last = v; } Say("download", v); });
+                bool ok = false;
+                try { Say("download", 0); ok = await EditorTranscriber.EnsureAsync(prog, System.Threading.CancellationToken.None); } catch { ok = false; }
+                Say(ok ? "done" : "failed", ok ? 1 : 0);
+            });
+            return true;
+        }
+        private sealed class SpeechProgress : IProgress<double>
+        {
+            private readonly Action<double> _a; public SpeechProgress(Action<double> a) { _a = a; }
+            public void Report(double v) => _a(v);
+        }
+        /// <summary>Settings: "Remove speech model" deletes %APPDATA%\SpartaClips\tools\whisper (only that folder) and
+        /// switches automatic captions off. False while captions are being made or downloaded.</summary>
+        public string EditorRemoveSpeechModel()
+        {
+            bool ok = !EditorCaptionsGen.Busy && EditorTranscriber.RemoveTools();
+            if (ok) EditorCaptionsGen.EnabledOverride = false;
+            var o = SpeechInfo(); o["removed"] = ok; return o.ToString(Formatting.None);
+        }
+#if CDP_HOOK
+        /// <summary>Tests only: point the speech tools at another folder and download URLs (a local server), or put them
+        /// back ({} = the real ones). "saved": true forgets the window's choice so the saved setting counts again.</summary>
+        public string EditorSpeechTestRedirect(string json)
+        {
+            var o = JObject.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json);
+            EditorTranscriber.ToolDir = (string?)o["toolDir"] ?? System.IO.Path.Combine(EditorHost.AppDataDir, "tools", "whisper");
+            EditorTranscriber.ModelUrl = (string?)o["modelUrl"] ?? "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + EditorTranscriber.ModelFile;
+            EditorTranscriber.VadUrl = (string?)o["vadUrl"] ?? "https://huggingface.co/ggml-org/whisper-vad/resolve/main/" + EditorTranscriber.VadFile;
+            EditorTranscriber.BuildZipUrl = (string?)o["buildZipUrl"];
+            if ((bool?)o["saved"] == true) EditorCaptionsGen.EnabledOverride = null;
+            var r = SpeechInfo(); r["toolDir"] = EditorTranscriber.ToolDir; r["savedSetting"] = AppConfig.AutoCaptions(); return r.ToString(Formatting.None);
+        }
+#endif
+
         // ── editing proxies (smooth scrubbing of big clips; exports always use the originals) ──
         /// <summary>The proxy's URL when it is already built, else "".</summary>
         public string EditorCachedProxy(string path)

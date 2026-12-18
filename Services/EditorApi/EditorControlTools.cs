@@ -79,7 +79,7 @@ namespace SpartaClips
                 Tool("job_status", "Status of a render-queue job (or all jobs): state queued|running|done|failed|cancelled, progress, files.", new JObject { ["id"] = P("string", "job id (omit for all)") }),
                 Tool("cancel_job", "Cancel a render-queue job (omit id = the running one). Its files are removed.", new JObject { ["id"] = P("string", "job id") }),
                 Tool("remove_job", "Remove a finished job from the render queue list (its files stay).", new JObject { ["id"] = P("string", "job id") }, "id"),
-                Tool("generate_captions", "Automatic captions for a clip on the timeline: listens to its sound (speech recognition on this PC; the first use downloads about 200 MB) and puts timed captions with word highlighting on the captions track (one undo step; cues of other clips stay). Returns the recognised text.", new JObject
+                Tool("generate_captions", "Automatic captions for a clip on the timeline: listens to its sound (speech recognition on this PC) and puts timed captions with word highlighting on the captions track (one undo step; cues of other clips stay). Returns the recognised text. Needs Settings > Automatic captions on (off by default; turning it on downloads the speech model once, about 205 MB); while it is off this returns the error \"Automatic captions are off in Settings\" and downloads nothing.", new JObject
                 {
                     ["id"] = P("string", "the video item's id (default: the first clip on the timeline)"),
                     ["source"] = P("string", "auto (default: mic, else chat, else game), mic, chat or game"),
@@ -227,6 +227,7 @@ namespace SpartaClips
                         return EditorJobs.Remove((string?)a["id"] ?? "") ? Ok(new JObject { ["removed"] = true }) : Err("no finished job with that id");
                     case "generate_captions":
                     {
+                        if (!EditorCaptionsGen.Enabled) return Err(EditorCaptionsGen.OffError + ". The user can turn it on there (it downloads the speech model once, about 205 MB).");
                         UiShowEditor();
                         var r = await EditorCaptionsGen.GenerateAsync((string?)a["id"], (string?)a["source"], "api", CancellationToken.None);
                         if ((bool?)r["ok"] != true) return Err("no captions: " + (string?)r["error"]);

@@ -359,6 +359,9 @@ body.ed-resizing-col .ed-root,body.ed-resizing-row .ed-root{user-select:none}
 .ed-q-act{display:flex;gap:.3rem;flex-wrap:wrap}
 .ed-modal{max-width:min(560px,92vw)}
 .ed-modal-body{display:flex;flex-direction:column;gap:.6rem;margin:.4rem 0 .2rem;min-width:0}
+.ed-modal-p{margin:0;font-size:.82rem;line-height:1.45;color:var(--text-2,#c8cdd8)}
+.ed-modal-muted{color:var(--muted,#8b93a5);font-size:.76rem}
+.ed-capask{width:min(440px,92vw)}
 .ed-modal .confirm-actions .gal-btn{min-width:84px}
 .ed-modal .ed-in{height:var(--ed-h,28px)}
 .ed-form{display:flex;flex-direction:column;gap:.55rem}

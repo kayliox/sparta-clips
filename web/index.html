@@ -371,7 +371,14 @@
                 </div>
               </div>
               <div class="setting-row">
-                <div class="label"><strong>Diagnostics</strong><span>Open the folder with Sparta Clips' logs — handy when reporting a bug.</span></div>
+                <div class="label"><strong>Automatic captions</strong><span id="autoCapHint">Writes timed captions from a clip's sound. Turning it on downloads a speech model once (about 205 MB) that runs only on this PC. Off by default.</span></div>
+                <div class="hotkey-ctrls">
+                  <button class="tiny-btn" id="removeSpeechBtn" title="Delete the speech model from this PC and turn automatic captions off" hidden>Remove speech model</button>
+                  <button class="toggle" id="toggleAutoCaptions" role="switch" aria-checked="false" aria-label="Automatic captions"></button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="label"><strong>Diagnostics</strong><span>Open the folder with Sparta Clips' logs. Handy when reporting a bug.</span></div>
                 <button class="action-btn" id="openLogsBtn">Open logs</button>
               </div>
               <div class="setting-row">

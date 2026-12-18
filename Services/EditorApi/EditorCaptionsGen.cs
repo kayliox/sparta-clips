@@ -23,6 +23,12 @@ namespace SpartaClips
         private static CancellationTokenSource? _running;
         public static bool Busy => _running != null;
 
+        /// <summary>Settings > Automatic captions. The window pushes the user's choice (EditorSetAutoCaptions); before
+        /// that (tray only, or the window not loaded yet) the saved setting counts. While off nothing downloads.</summary>
+        public static bool? EnabledOverride;
+        public static bool Enabled => EnabledOverride ?? AppConfig.AutoCaptions();
+        public const string OffError = "Automatic captions are off in Settings";
+
         /// <summary>Cancel a running generation (false = none running).</summary>
         public static bool Cancel() { var c = _running; if (c == null) return false; try { c.Cancel(); } catch { } return true; }
 
@@ -53,6 +59,7 @@ namespace SpartaClips
         public static async Task<JObject> GenerateAsync(string? itemId, string? source, string origin, CancellationToken ct)
         {
             string id = itemId ?? "";
+            if (!Enabled) return Fail(OffError);   // never download or listen while the user has it off
             if (!await Gate.WaitAsync(0, ct)) return Fail("captions are already being generated");
             var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             _running = cts;

@@ -63,8 +63,15 @@ namespace SpartaClips
     {
         public const string ModelFile = "ggml-small-q5_1.bin";   // multilingual, 190 MB, good on CPU
         public const string VadFile = "ggml-silero-v5.1.2.bin";
-        private const string ModelUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + ModelFile;
-        private const string VadUrl = "https://huggingface.co/ggml-org/whisper-vad/resolve/main/" + VadFile;
+        // download sources (settable for tests: a local server instead of the internet)
+        public static string ModelUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + ModelFile;
+        public static string VadUrl = "https://huggingface.co/ggml-org/whisper-vad/resolve/main/" + VadFile;
+        /// <summary>Tests: a whisper.cpp CPU build zip to use instead of asking GitHub for the latest release.</summary>
+        public static string? BuildZipUrl;
+        /// <summary>How many downloads were started since the app started (tests check that none start while off).</summary>
+        public static int DownloadsStarted;
+        /// <summary>About how much the first use downloads (program + speech model + voice detection), for the UI.</summary>
+        public const long DownloadBytes = 205_000_000;
         private const long ModelMinBytes = 150_000_000, VadMinBytes = 500_000;
 
         /// <summary>Tool folder (settable for tests).</summary>
@@ -80,6 +87,31 @@ namespace SpartaClips
 
         /// <summary>True when the program and the models are installed.</summary>
         public static bool Ready => Cli(CpuDir) != null && Big(ModelPath, ModelMinBytes) && Big(VadPath, VadMinBytes);
+        public static bool Installing => _installGate.CurrentCount == 0;
+
+        /// <summary>Bytes the speech tools use on disk (0 = not installed).</summary>
+        public static long DiskBytes()
+        {
+            try { return Directory.Exists(ToolDir) ? new DirectoryInfo(ToolDir).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length) : 0; }
+            catch { return 0; }
+        }
+
+        /// <summary>Deletes the speech tools folder (exactly ToolDir: %APPDATA%\SpartaClips\tools\whisper) and nothing else.
+        /// False while they are being downloaded or used, or when the folder is not the whisper folder.</summary>
+        public static bool RemoveTools()
+        {
+            string dir = Path.GetFullPath(ToolDir).TrimEnd('\\');
+            if (!string.Equals(Path.GetFileName(dir), "whisper", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!_installGate.Wait(0)) return false;
+            try
+            {
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+                EditorHost.Log("[captions] speech tools removed: " + dir);
+                return !Directory.Exists(dir);
+            }
+            catch (Exception ex) { EditorHost.Log("[captions] remove failed: " + ex.Message); return false; }
+            finally { _installGate.Release(); }
+        }
 
         /// <summary>Downloads whatever is missing: the whisper.cpp program (a Vulkan build when the release has one,
         /// always the CPU build as the fallback), the speech model and the voice-activity model. Progress 0..1.</summary>
@@ -232,6 +264,7 @@ namespace SpartaClips
         /// files). Returns its tag, the CPU zip and a Vulkan zip when there is one.</summary>
         private static async Task<(string tag, string? cpu, string? vulkan)> LatestBuildAsync(HttpClient http, CancellationToken ct)
         {
+            if (!string.IsNullOrEmpty(BuildZipUrl)) return ("test", BuildZipUrl, null);
             string json = await http.GetStringAsync("https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=15", ct).ConfigureAwait(false);
             foreach (var rel in JArray.Parse(json).OfType<JObject>())
             {
@@ -268,6 +301,7 @@ namespace SpartaClips
         private static async Task DownloadAsync(HttpClient http, string url, string dst, long minBytes, IProgress<double>? progress, CancellationToken ct)
         {
             string tmp = dst + ".part";
+            Interlocked.Increment(ref DownloadsStarted);
             using (var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
             {
                 resp.EnsureSuccessStatusCode();

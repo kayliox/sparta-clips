@@ -74,7 +74,7 @@
   }
 
   // ── small UI helpers ──
-  E.toast = (title, msg) => SC ? SC.showToast(title, msg) : console.log(title, msg);
+  E.toast = (title, msg, type) => SC ? SC.showToast(title, msg, type) : console.log(title, msg);
   E.menu = (x, y, items) => {
     closeMenu();
     const m = document.createElement("div"); m.className = "ed-menu"; m.setAttribute("role", "menu");
@@ -225,6 +225,78 @@
   /** The clip to caption: the selected video, else the first one. */
   function capItem() { const s = selOne(); if (s && E.kind(s) === "video") return s; return E.items().find(i => E.kind(i) === "video") || null; }
   E.captionState = () => Object.assign({}, cap);
+  // ── Settings > Automatic captions: off by default; the speech model downloads only after the user turns it on ──
+  const SPEECH_MB = 205;
+  const autoCaptionsOn = () => !!(SC && SC.state && SC.state.settings.autoCaptions === true);
+  const fmtMB = (b) => Math.max(1, Math.round((+b || 0) / 1e6)) + " MB";
+  function setAutoCaptions(on) {
+    if (SC && SC.state) { SC.state.settings.autoCaptions = !!on; SC.save(); }
+    paintSpeechRow();
+    return E.native ? E.call("EditorSetAutoCaptions", !!on) : Promise.resolve(null);
+  }
+  E.setAutoCaptions = setAutoCaptions;
+  function captionsPrompt(it, source) {
+    modal("Automatic captions",
+      `<p class="ed-modal-p">Sparta Clips can listen to a clip and write timed captions for it, word by word.</p>`
+      + `<p class="ed-modal-p">This needs a speech model that is downloaded once (about ${SPEECH_MB} MB). It then runs only on this PC: your sound never leaves it.</p>`
+      + `<p class="ed-modal-p ed-modal-muted">You can still type captions yourself without it. Change this any time in Settings.</p>`,
+      [["Not now", "", null], ["Turn on and download", "primary", () => { setAutoCaptions(true).then(() => E.generateCaptions(it, source)); }]], "ed-capask");
+  }
+  // first start of this version: no saved choice yet -> on only when an earlier version already downloaded the model
+  async function migrateAutoCaptions() {
+    for (let i = 0; i < 200 && !window.__scBooted; i++) await new Promise(r => setTimeout(r, 50));
+    if (!SC || !SC.state) return;
+    const s = SC.state.settings;
+    if (typeof s.autoCaptions !== "boolean") { s.autoCaptions = E.native ? !!(await E.call("EditorCaptionsReady")) : false; SC.save(); }
+    if (E.native) E.call("EditorSetAutoCaptions", s.autoCaptions === true);
+    paintSpeechRow();
+  }
+  E.migrateAutoCaptions = migrateAutoCaptions;
+  E.paintSpeechRow = () => paintSpeechRow();
+  let _speech = { st: "", p: 0 };
+  async function paintSpeechRow(info) {
+    const tg = $("#toggleAutoCaptions"), rm = $("#removeSpeechBtn"), hint = $("#autoCapHint");
+    if (!tg) return;
+    const on = autoCaptionsOn();
+    tg.setAttribute("aria-checked", String(on));
+    if (!info && E.native) info = await E.call("EditorSpeechModelInfo");
+    const onDisk = !!(info && info.onDisk);
+    if (rm) { rm.hidden = !(on && onDisk) || _speech.st === "download"; rm.textContent = "Remove speech model (" + fmtMB(info && info.bytes) + ")"; }
+    if (hint) {
+      if (!hint.dataset.base) hint.dataset.base = hint.textContent;
+      hint.textContent = _speech.st === "download" ? "Downloading the speech model · " + Math.round(_speech.p * 100) + "%"
+        : _speech.st === "failed" ? "The download failed. Check your connection, then switch it off and on to try again."
+        : on && onDisk ? "On. The speech model is on this PC; Generate captions listens to a clip and writes its captions."
+        : hint.dataset.base;
+    }
+  }
+  window.onSpeechModel = (st, p, info) => {
+    _speech = { st, p: +p || 0 };
+    if (st === "done") { _speech.st = ""; E.toast("Automatic captions", "The speech model is ready.", "ok"); }
+    if (st === "failed") E.toast("Automatic captions", "The speech model couldn't be downloaded. Check your connection.", "error");
+    paintSpeechRow(info);
+  };
+  function wireSpeechRow() {
+    const tg = $("#toggleAutoCaptions"), rm = $("#removeSpeechBtn");
+    if (!tg || tg._wired) return; tg._wired = true;
+    tg.addEventListener("click", async () => {
+      const on = !autoCaptionsOn();
+      await setAutoCaptions(on);
+      if (on && E.native) { const info = await E.call("EditorSpeechModelInfo"); if (!(info && info.onDisk)) { _speech = { st: "download", p: 0 }; paintSpeechRow(info); E.call("EditorInstallSpeechModel"); } }
+    });
+    if (rm) rm.addEventListener("click", () => {
+      modal("Remove the speech model?", `<p class="ed-modal-p">This deletes the speech model from this PC and turns automatic captions off. Captions you already made stay.</p>`,
+        [["Cancel", "", null], ["Remove", "danger", async () => {
+          const r = await E.call("EditorRemoveSpeechModel");
+          if (r && r.removed) { setAutoCaptions(false); E.toast("Speech model removed", "Automatic captions are off.", "ok"); }
+          else E.toast("Speech model", "It is in use right now. Try again when captions are done.", "warn");
+          paintSpeechRow(r);
+        }]]);
+    });
+    paintSpeechRow();
+  }
+  wireSpeechRow(); migrateAutoCaptions();
+
   E.generateCaptions = async (it, source) => {
     if (cap.busy) return;
     if (!it) { E.toast("Captions", "Add a clip first. Captions are made from its sound."); return; }
@@ -233,6 +305,7 @@
       if (r && r.ok && r.created) { E.sel = new Set(await E.whenCreated(r)); E.emitSel(); }
       return;
     }
+    if (!autoCaptionsOn()) { captionsPrompt(it, source); return; }   // off: ask first, nothing downloads
     Object.assign(cap, { busy: true, item: it.id, phase: "listen", p: 0 });
     paintCaptionUi(); paintTools();
     try { await E.bridge().EditorGenerateCaptions(it.id, source || ui.capSrc || "auto"); }

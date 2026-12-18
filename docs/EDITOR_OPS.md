@@ -141,3 +141,11 @@ Automatic captions (the inspector's "Generate captions" button, the bridge's
 the source picked) and send one `set_captions` to the first captions track:
 cues that overlap the clip's time on the timeline are replaced, the others
 stay. Undo removes them in one step.
+
+They need the setting Settings > Automatic captions (`settings.autoCaptions`,
+off by default; on at the first start of a copy that already has the speech
+model). While it is off the button opens a short prompt instead, the bridge and
+`generate_captions` return "Automatic captions are off in Settings", and
+nothing is downloaded. Turning it on downloads the speech model once (about
+205 MB) into `%APPDATA%\SpartaClips\tools\whisper\`; "Remove speech model"
+deletes that folder and turns the setting off.

@@ -391,7 +391,7 @@
     if (was === "editor" && _view !== "editor" && window.SCEditor) window.SCEditor.hide();
     if (_view === "gallery") renderGallery($("#galleryHost"));
     else if (_view === "editor") { if (window.SCEditor) window.SCEditor.show(); }
-    else { syncCapturePane(); syncShellSettings(); buildSettingsNav(); }
+    else { syncCapturePane(); syncShellSettings(); buildSettingsNav(); if (window.SCEd && window.SCEd.paintSpeechRow) window.SCEd.paintSpeechRow(); }
     navChanged();
   }
   // ── Back / forward history (mouse side buttons, Alt+Left/Right, the keyboard Back/Forward keys) ──
