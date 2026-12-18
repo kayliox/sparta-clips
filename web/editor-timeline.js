@@ -513,6 +513,7 @@
       if (!E.sel.has(h.it.id)) { E.sel.clear(); E.sel.add(h.it.id); E.emitSel(); }
       const ids = [...E.sel];
       if (t > h.it.start && t < E.end(h.it)) items.push(["Split here  (S)", () => E.apply({ op: "split_item", id: h.it.id, t }, "Split")]);
+      if ((E.kind(h.it) === "video" || E.kind(h.it) === "image") && E.openCropDialog) items.push(["Crop and resize…", () => E.openCropDialog(h.it)]);
       items.push(["Duplicate  (Ctrl+D)", () => E.apply({ op: "duplicate_items", ids }, "Duplicate")]);
       if (E.kind(h.it) === "video" && !E.isHold(h.it) && t >= h.it.start && t < E.end(h.it))
         items.push(["Freeze frame here (2 s)", () => E.apply({ op: "freeze_frame", id: h.it.id, t, hold: 2 }, "Freeze frame")]);

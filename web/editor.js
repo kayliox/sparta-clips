@@ -124,12 +124,13 @@
     return p.reduce((a, v) => a * 60 + v, 0);
   }
   /** A small modal with buttons [[label, cls, fn(ov)]] (fn null = just close). Returns the overlay. */
-  function modal(title, bodyHtml, buttons, cls) {
-    const ov = document.createElement("div"); ov.className = "confirm-ov ed-modal-ov";
+  function modal(title, bodyHtml, buttons, cls, opts) {
+    const ov = document.createElement("div"); ov.className = "confirm-ov ed-modal-ov" + (opts && opts.ovCls ? " " + opts.ovCls : "");
     ov.innerHTML = `<div class="confirm-box ed-modal ${cls || ""}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="confirm-title">${esc(title)}</div><div class="ed-modal-body">${bodyHtml}</div>`
       + `<div class="confirm-actions">${buttons.map((b, i) => `<button class="gal-btn ${b[1]}" data-i="${i}">${esc(b[0])}</button>`).join("")}</div></div>`;
     document.body.appendChild(ov);
-    const close = () => { ov.remove(); document.removeEventListener("keydown", onKey, true); };
+    let closed = false;
+    const close = () => { if (closed) return; closed = true; ov.remove(); document.removeEventListener("keydown", onKey, true); if (opts && opts.onClose) opts.onClose(); };
     const onKey = (e) => {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
       else if (e.key === "Enter" && !e.target.matches("textarea")) { const p = buttons.findIndex(b => b[1] === "primary"); if (p >= 0) { e.preventDefault(); e.stopPropagation(); const fn = buttons[p][2]; close(); fn && fn(ov); } }
@@ -984,6 +985,7 @@
         ...LAYOUTS.slice(0, 6).map(([k, l]) => [l, () => layout(k)]),
         "-",
         [ui.crop ? "Done cropping" : "Crop  (double-click)", () => { ui.crop = !ui.crop; renderOverlay(); renderInspector(); }],
+        ...(hasPicture(it) && E.openCropDialog ? [["Crop and resize…", () => E.openCropDialog(it)]] : []),
         ["Keyframe here  (Shift+K)", () => E.addKeyframeAt(it)],
         ["Delete", () => E.apply({ op: "delete_items", ids: [it.id] })],
       ]);
@@ -1800,7 +1802,8 @@
     const cropOf = () => E.geom(it, Math.max(0, Math.min(it.dur, pv.now() - it.start)), V).crop;
     for (const k of ["x", "y", "w", "h"]) bind("crop." + k, () => Math.round(cropOf()[k] * 1000) / 10, (v) => { const c = Object.assign({}, cropOf(), { [k]: Math.max(0, Math.min(1, +v / 100)) }); c.w = Math.min(c.w, 1 - c.x); c.h = Math.min(c.h, 1 - c.y); return commitGeom(it, "crop", { x: r4(c.x), y: r4(c.y), w: r4(c.w), h: r4(c.h) }, Math.max(0, pv.now() - it.start)); });
     bind("cropAspect", () => ui.cropAspect, (v) => { ui.cropAspect = v; if (v !== "free") applyCropAspect(it, v); });
-    return sec("crop", "Crop", `<div class="ed-btnrow"><button class="gal-btn${ui.crop ? " primary" : ""}" data-act="crop">${ui.crop ? "Done cropping" : "Crop in the preview"}</button><button class="gal-btn" data-act="crop-reset">Reset</button></div>`
+    return sec("crop", "Crop", (hasPicture(it) ? `<div class="ed-btnrow ed-btnrow-even"><button class="gal-btn" data-act="crop-dlg" title="Crop in a big frame: shapes, pixel sizes, remove black bars">Crop and resize…</button></div>` : "")
+      + `<div class="ed-btnrow"><button class="gal-btn${ui.crop ? " primary" : ""}" data-act="crop">${ui.crop ? "Done cropping" : "Crop in the preview"}</button><button class="gal-btn" data-act="crop-reset">Reset</button></div>`
       + row("Shape", select("cropAspect", [["free", "Free"], ["canvas", "Same as canvas"], ["16:9", "16:9"], ["21:9", "21:9"], ["9:16", "9:16"], ["1:1", "1:1"], ["4:3", "4:3"]]), "Keeps the crop window to this shape")
       + row("X / Y", `${num("crop.x", 0.5, 0, 100)}${num("crop.y", 0.5, 0, 100, "%")}`)
       + row("W / H", `${num("crop.w", 0.5, 1, 100)}${num("crop.h", 0.5, 1, 100, "%")}`), ui.crop || !E.isFull(it.crop));
@@ -2097,6 +2100,7 @@
       case "gen-caps": E.generateCaptions(it && E.kind(it) === "video" ? it : capItem(), ui.capSrc); break;
       case "cap-cancel": E.cancelCaptions(); break;
       case "crop": ui.crop = !ui.crop; renderOverlay(); renderInspector(); break;
+      case "crop-dlg": if (it && E.openCropDialog) E.openCropDialog(it); break;
       case "crop-reset": if (it) commitGeom(it, "crop", { x: 0, y: 0, w: 1, h: 1 }, Math.max(0, pv.now() - it.start)); break;
       case "phone-two": if (it) { const r = await E.apply({ op: "phone_layout", id: it.id }, "Phone layout"); if (r && r.ok) setVariant("phone"); } break;
       case "phone-edit": setVariant("phone"); break;

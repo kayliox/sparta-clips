@@ -36,6 +36,7 @@
     if (it.clip && window.SC) return SC.clipUrl(it.clip);
     return urlCache.get(it.src) || "";
   }
+  pv.clipSrcUrl = clipSrcUrl;
   // editing proxies (C# EditorProxy: ~960 px H.264, keyframe every 10 frames, ≤ 60 fps): playback and scrubbing use
   // them; the export always uses the originals. Keyed by the source path; the original plays until the proxy is ready.
   const _proxyProg = new Map();   // path -> 0..1 while building
