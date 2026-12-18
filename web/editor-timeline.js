@@ -111,6 +111,7 @@
   function onWheel(e) {
     e.preventDefault();
     const r = tl.canvas.getBoundingClientRect(), x = e.clientX - r.left;
+    tl.glide = null;
     if (e.ctrlKey || e.metaKey) { tl.zoomBy(Math.exp(-e.deltaY * 0.0018), x); return; }
     if (e.shiftKey) { scrollY(e.deltaY); return; }
     const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
@@ -155,6 +156,8 @@
       if (x >= x2 - edge) return { kind: "trim", it, r, edge: "end" };
       if (x >= x1 && x <= x2) return { kind: "item", it, r, lt };
     }
+    // the playhead line over empty space can be grabbed too (over an item, the item wins)
+    if (Math.abs(x - tToX(E.pv.now())) <= 4) return { kind: "playhead", r };
     return { kind: "empty", r };
   }
 
@@ -178,13 +181,94 @@
   // ── pointer ──
   function local(e) { const r = tl.canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
   function locked(it) { const t = E.track(it.__cap || it.track); return !!(t && t.locked); }
+  // ── pan (left-drag on empty track space, Space+drag anywhere, middle-drag): a flick keeps gliding with friction ──
+  function startPan(e, click) {
+    tl.glide = null;
+    tl.drag = { kind: "pan", sx: e.clientX, sy: e.clientY, x0: tl.x0, y0: tl.y0, click, moved: false, samples: [{ t: performance.now(), x: e.clientX }] };
+    tl.canvas.setPointerCapture(e.pointerId);
+    tl.canvas.style.cursor = "grabbing";
+  }
+  function panMove(d, e) {
+    if (Math.abs(e.clientX - d.sx) + Math.abs(e.clientY - d.sy) > 3) d.moved = true;
+    tl.x0 = d.x0 - (e.clientX - d.sx) / tl.pps; tl.y0 = d.y0 - (e.clientY - d.sy); tl.fitting = false; tl.target = tl.pps;
+    clampScroll(); syncHeads(); tl.invalidate();
+    const now = performance.now(); d.samples.push({ t: now, x: e.clientX });
+    while (d.samples.length > 2 && now - d.samples[0].t > 90) d.samples.shift();
+  }
+  function panEnd(d) {
+    const s = d.samples, now = performance.now();
+    if (!d.moved || s.length < 2 || now - s[s.length - 1].t > 60) return;
+    const v = (s[s.length - 1].x - s[0].x) / Math.max(8, s[s.length - 1].t - s[0].t);   // screen px per ms
+    if (Math.abs(v) > 0.35) tl.glide = { v: Math.max(-4, Math.min(4, v)), last: now };
+  }
+  function glideTick(now) {
+    const g = tl.glide, dt = Math.min(40, now - g.last); g.last = now;
+    const before = tl.x0;
+    tl.x0 -= g.v * dt / tl.pps; clampScroll(); tl.invalidate();
+    g.v *= Math.pow(0.993, dt);   // friction: the speed halves about every 100 ms
+    if (Math.abs(g.v) < 0.03 || tl.x0 === before) tl.glide = null;
+  }
+  tl.stopGlide = () => { tl.glide = null; };
+
+  // ── scrubbing (ruler / playhead): hold still to zoom in for frame-accurate placement, go lower for finer moves ──
+  const HOLD_MS = 350, FRAME_PX = 18, FINE_FROM = RULER + 10;
+  function startScrub(e, x, y) {
+    tl.glide = null;
+    const t = Math.max(0, xToT(x));
+    tl.drag = { kind: "scrub", t, px: x, mx: x, my: y, hx: x, hy: y, still: performance.now(), zoomed: false, prevPps: tl.target, edge: 0, fineFrom: Math.max(FINE_FROM, y + 10) };
+    tl.canvas.setPointerCapture(e.pointerId);
+    E.pv.seek(E.snapFrame(t)); scrubTip(tl.drag);
+  }
+  /** 1 = the playhead follows the mouse; lower = finer (the mouse moves further than the playhead). */
+  const fineOf = (y, from) => y <= from ? 1 : Math.max(0.04, 1 / (1 + (y - from) / 45));
+  function scrubMove(d, x, y, e) {
+    d.mx = x; d.my = y;
+    if (Math.abs(x - d.hx) + Math.abs(y - d.hy) > 3) { d.hx = x; d.hy = y; d.still = performance.now(); }
+    const f = fineOf(y, d.fineFrom);
+    let t;
+    if (f >= 1) {
+      t = Math.max(0, xToT(Math.max(0, Math.min(tl.W, x))));
+      const s = snapTo([t], snapPoints(new Set()).slice(2), e.altKey); tl.snapLine = s ? s.t : null; if (s) t = s.t;
+    } else { t = Math.max(0, d.t + (x - d.px) / tl.pps * f); tl.snapLine = null; }
+    d.px = x; d.t = Math.min(t, Math.max(E.duration(), 0) + 10);
+    d.fine = f;
+    // past either edge: the view scrolls on its own (scrubTick), faster the further out
+    const m = 24; d.edge = f >= 1 ? (x < m ? x - m : x > tl.W - m ? x - (tl.W - m) : 0) : 0;
+    E.pv.seek(E.snapFrame(d.t)); scrubTip(d);
+  }
+  function scrubTick(d, now, dt) {
+    // hold still: smooth zoom in around the playhead (eased by the zoom animation in loop())
+    const want = Math.min(MAX_PPS, E.fps() * FRAME_PX);
+    if (!d.zoomed && now - d.still > HOLD_MS && tl.target < want * 0.8) {
+      d.zoomed = true; d.prevPps = tl.target; tl.fitting = false;
+      tl.zoomTo(want, tToX(d.t), true);
+    }
+    if (d.edge) {
+      tl.x0 += Math.sign(d.edge) * Math.min(40, Math.abs(d.edge)) * 0.3 * (dt / 16.7) / tl.pps; clampScroll();
+      d.t = Math.max(0, xToT(Math.max(0, Math.min(tl.W, d.mx)))); d.px = d.mx;
+      tl.anchorT = d.t; tl.anchorX = tToX(d.t);
+      E.pv.seek(E.snapFrame(d.t)); tl.invalidate();
+    }
+    scrubTip(d);
+  }
+  function scrubTip(d) {
+    const T = E.snapFrame(d.t), fr = Math.round(T * E.fps());
+    const x = Math.max(0, Math.min(tl.W, tToX(T)));
+    showTip(x - 12, RULER + 34, E.fmt(T, true) + "  ·  frame " + fr + (d.fine && d.fine < 1 ? "  ·  fine ×" + (1 / d.fine).toFixed(1) : ""));
+  }
+  tl.scrubbing = () => !!(tl.drag && tl.drag.kind === "scrub");
+
   function onDown(e) {
-    if (e.button === 1) { e.preventDefault(); tl.drag = { kind: "pan", sx: e.clientX, sy: e.clientY, x0: tl.x0, y0: tl.y0 }; tl.canvas.setPointerCapture(e.pointerId); return; }
+    if (e.button === 1 || (e.button === 0 && E.spaceHeld)) {
+      e.preventDefault(); if (e.button === 0 && E.onSpacePan) E.onSpacePan();
+      startPan(e, false); return;
+    }
     if (e.button !== 0) return;
     tl.canvas.focus({ preventScroll: true });
-    const { x, y } = local(e), h = hit(x, y);
+    const { x, y } = local(e); let h = hit(x, y);
+    if (h.kind === "playhead" && (e.shiftKey || e.ctrlKey || e.metaKey)) h = { kind: "empty", r: h.r };   // Shift / Ctrl+drag always draws a box
     tl.canvas.setPointerCapture(e.pointerId);
-    if (h.kind === "ruler") { E.pv.seek(E.snapFrame(Math.max(0, xToT(x)))); tl.drag = { kind: "scrub" }; return; }
+    if (h.kind === "ruler" || h.kind === "playhead") { startScrub(e, x, y); return; }
     if (h.kind === "marker") {
       E.selMarker = h.m.id; E.sel.clear(); E.emitSel();
       tl.drag = { kind: "marker", m: h.m, sx: x, orig: h.m.t, moved: false }; return;
@@ -212,10 +296,11 @@
       tl.drag = { kind: "move", it, ids, sx: x, sy: y, origs: ids.map(id => snapshot(E.item(id))), row: h.r, moved: false, grabLt: h.lt };
       return;
     }
-    // empty space: marquee (keeps the selection with Ctrl/Shift)
-    if (!(e.ctrlKey || e.shiftKey)) { E.sel.clear(); E.selMarker = null; E.emitSel(); }
+    // empty space: drag pans the timeline (a click clears the selection and moves the playhead there);
+    // Shift+drag draws a selection box (Ctrl+Shift / Ctrl adds to the selection)
+    if (!(e.ctrlKey || e.shiftKey)) { startPan(e, { x }); return; }
+    if (!e.ctrlKey) { E.sel.clear(); E.selMarker = null; E.emitSel(); }
     tl.drag = { kind: "marquee", sx: x, sy: y, x, y, base: new Set(E.sel), moved: false };
-    if (!e.ctrlKey && !e.shiftKey) E.pv.seek(E.snapFrame(Math.max(0, xToT(x))));
   }
   const snapshot = (it) => ({ id: it.id, start: it.start, dur: it.dur, in: it.in, track: it.__cap || it.track, kf: it.kf ? JSON.parse(JSON.stringify(it.kf)) : null, ramp: it.ramp ? JSON.parse(JSON.stringify(it.ramp)) : null });
   function restore(o) { const it = E.item(o.id); if (!it) return; it.start = o.start; it.dur = o.dur; if (o.in !== undefined) it.in = o.in; if (!it.__cap) it.track = o.track; if (o.kf) it.kf = o.kf; if (o.ramp) it.ramp = o.ramp; }
@@ -223,9 +308,9 @@
   function onMove(e) {
     const { x, y } = local(e), d = tl.drag;
     if (!d) { hover(x, y, e); return; }
-    tl.canvas.style.cursor = d.kind === "trim" || d.kind === "fade" ? "ew-resize" : d.kind === "marquee" ? "default" : "grabbing";
-    if (d.kind === "pan") { tl.x0 = d.x0 - (e.clientX - d.sx) / tl.pps; tl.y0 = d.y0 - (e.clientY - d.sy); clampScroll(); syncHeads(); tl.invalidate(); return; }
-    if (d.kind === "scrub") { let t = Math.max(0, xToT(x)); const s = snapTo([t], snapPoints(new Set()).slice(2), e.altKey); tl.snapLine = s ? s.t : null; if (s) t = s.t; E.pv.seek(E.snapFrame(t)); edgeScroll(x); return; }
+    tl.canvas.style.cursor = d.kind === "trim" || d.kind === "fade" ? "ew-resize" : d.kind === "marquee" ? "crosshair" : d.kind === "scrub" ? "col-resize" : "grabbing";
+    if (d.kind === "pan") { panMove(d, e); return; }
+    if (d.kind === "scrub") { scrubMove(d, x, y, e); return; }
     if (Math.abs(x - d.sx) > 2 || (d.sy != null && Math.abs(y - d.sy) > 3)) d.moved = true;
     if (!d.moved) return;
     const pts = d.pts || (d.pts = snapPoints(new Set(d.ids || (d.it ? [d.it.id] : []))));
@@ -322,6 +407,16 @@
     try { tl.canvas.releasePointerCapture(e.pointerId); } catch {}
     if (!d) return;
     tl.invalidate();
+    if (d.kind === "scrub") {
+      // ease back to the zoom from before the hold; the playhead keeps its new time and screen spot
+      if (d.zoomed) tl.zoomTo(d.prevPps, tToX(E.pv.now()), true);
+      return;
+    }
+    if (d.kind === "pan") {
+      if (d.moved) panEnd(d);
+      else if (d.click) { E.sel.clear(); E.selMarker = null; E.emitSel(); E.pv.seek(E.snapFrame(Math.max(0, xToT(d.click.x)))); }
+      return;
+    }
     if (d.kind === "marker") {
       if (d.moved) { const t = d.m.t; d.m.t = d.orig; await E.apply({ op: "update_marker", id: d.m.id, set: { t } }, "Move marker"); }
       else E.pv.seek(d.m.t);
@@ -385,7 +480,9 @@
     else if (h.kind === "trim") cur = "ew-resize";
     else if (h.kind === "fade" || h.kind === "kf" || h.kind === "marker") cur = "pointer";
     else if (h.kind === "item") cur = locked(h.it) ? "not-allowed" : "grab";
-    else if (h.kind === "ruler") cur = "pointer";
+    else if (h.kind === "ruler" || h.kind === "playhead") cur = "col-resize";
+    else if (h.kind === "empty") cur = "grab";
+    if (E.spaceHeld) cur = "grab";
     tl.canvas.style.cursor = cur;
     const key = h.kind + ":" + (h.it ? h.it.id : h.m ? h.m.id : "") + ":" + (h.edge || h.side || (h.k ? h.k.t : ""));
     if (tl.hoverKey !== key) { tl.hoverKey = key; tl.hover = h; tl.invalidate(); }
@@ -505,8 +602,13 @@
 
   // ── drawing ──
   tl.invalidate = () => { tl.dirty = true; };
-  function loop() {
+  let _lastLoop = 0;
+  function loop(now) {
     requestAnimationFrame(loop);
+    now = now || performance.now();
+    const fdt = _lastLoop ? Math.min(50, now - _lastLoop) : 16.7; _lastLoop = now;
+    if (tl.drag && tl.drag.kind === "scrub") scrubTick(tl.drag, now, fdt);
+    if (tl.glide) glideTick(now);
     // zoom animation
     if (Math.abs(tl.target - tl.pps) > 1e-4 * tl.target) {
       tl.pps += (tl.target - tl.pps) * 0.28;

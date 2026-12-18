@@ -295,6 +295,7 @@ body.ed-resizing-col .ed-root,body.ed-resizing-row .ed-root{user-select:none}
   background:var(--surface-3);border:1px solid var(--line-2);border-bottom-width:2px;border-radius:5px;white-space:nowrap;color:var(--text);vertical-align:middle}
 .ed-keys kbd+kbd{margin-left:3px}
 .ed-modal .ed-keys{min-width:420px}
+.ed-modal:has(.ed-keys) .ed-modal-body{max-height:calc(100vh - 170px);overflow-y:auto;padding-right:4px}
 
 /* ── timeline ── */
 .ed-tl{flex:none;display:flex;min-height:150px;border:1px solid var(--line);border-radius:var(--r);background:#0d0f14;overflow:hidden}

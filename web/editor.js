@@ -1723,7 +1723,11 @@
     else if (ctrl && k === "ArrowLeft") nudge(shift ? -10 : -1);
     else if (ctrl && k === "ArrowRight") nudge(shift ? 10 : 1);
     else if (ctrl) handled = false;
-    else if (k === " ") pv.toggle();
+    else if (k === " ") {
+      // Space toggles playback at once; held down it is a pan key (Space+drag on the timeline), see onSpacePan
+      if (!e.repeat) { _space = { playing: pv.playing, t: pv.now() }; pv.toggle(); }
+      E.spaceHeld = true; tl.canvas && !tl.drag && (tl.canvas.style.cursor = "grab");
+    }
     else if (k === "k" || k === "K") { if (shift) { const it = selOne(); it && E.addKeyframeAt(it); } else pv.pause(); }
     else if (k === "l" || k === "L") pv.play();
     else if (k === "j" || k === "J") { pv.pause(); pv.seek(Math.max(0, pv.now() - 1)); tl.reveal(E.t); }
@@ -1750,6 +1754,15 @@
   }
   function isTyping(e) { const t = e.target; return t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable); }
   document.addEventListener("keydown", onKey, true);
+  // Space held + drag = pan: the drag takes back the play / pause the key press started (and the playhead jump)
+  let _space = null;
+  E.onSpacePan = () => {
+    const s = _space; _space = null; if (!s) return;
+    if (pv.playing !== s.playing) { pv.toggle(); if (!s.playing) pv.seek(s.t); }
+  };
+  const spaceUp = (e) => { if (e.key !== " " && e.type !== "blur") return; if (!E.spaceHeld) return; E.spaceHeld = false; _space = null; if (tl.canvas && !tl.drag) tl.canvas.style.cursor = ""; };
+  document.addEventListener("keyup", spaceUp, true);
+  window.addEventListener("blur", spaceUp);
 
   // ── public ──
   window.SCEditor = {
