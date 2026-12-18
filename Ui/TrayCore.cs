@@ -42,6 +42,7 @@ namespace SpartaClips
 
             AppConfig.ApplyEngineSettings();   // push saved capture prefs to the engine so hotkey recording works pre-UI
             try { EditorControlServer.StartIfEnabled(); } catch { }   // "Allow Claude to control the editor" (off by default)
+            System.Threading.Tasks.Task.Run(() => { try { EditorJobs.Start(); } catch { } });   // editor render queue: resume unfinished exports
 
             // Recorder → native toast (ALWAYS, so failures reach the user with no window open — the whole tray-first premise)
             // + JS (when a window is open). Owned here, not the bridge, so it fires tray-only.
@@ -314,7 +315,7 @@ namespace SpartaClips
         {
             Quitting = true;
             Watchdog.MarkCleanExit();   // a deliberate quit — the watchdog must not bring the app back
-            try { EditorProjectStore.Flush(); EditorControlServer.Stop(); } catch { }   // pending editor autosave
+            try { EditorProjectStore.Flush(); EditorControlServer.Stop(); EditorJobs.Stop(); } catch { }   // pending editor autosave; a running export goes back to the queue
             try { ClipHotkeyHook.Uninstall(); } catch { }
             try { _gameWatch?.Stop(); _gameWatch?.Dispose(); } catch { }
             try { _updTimer?.Stop(); _updTimer?.Dispose(); } catch { }

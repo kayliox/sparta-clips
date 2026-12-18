@@ -24,6 +24,15 @@ namespace SpartaClips
                 EditorJobs.Sink = json => PostToWeb("window.onEditorJobs && window.onEditorJobs(" + json + ")");
                 EditorJobs.PillSink = o => { try { PostToWeb("window.onCapture && window.onCapture(\"exportjob\"," + JsonConvert.SerializeObject(o) + ")"); } catch { } };
                 EditorUiLink.Post = PostToWeb;
+                EditorCaptionsGen.ProgressSink = (id, phase, p) => PostToWeb("window.onEditorCaptionsProgress && window.onEditorCaptionsProgress(" + JsonConvert.SerializeObject(id) + "," + JsonConvert.SerializeObject(phase) + "," + Math.Round(p, 3).ToString(System.Globalization.CultureInfo.InvariantCulture) + ")");
+                EditorCaptionsGen.DoneSink = r =>
+                {
+                    if ((bool?)r["ok"] == true)
+                        PostToWeb("window.onEditorCaptions && window.onEditorCaptions(" + JsonConvert.SerializeObject((string?)r["track"] ?? "") + "," + (r["cues"] ?? new JArray()).ToString(Formatting.None) + "," + (r["style"] ?? JValue.CreateNull()).ToString(Formatting.None) + "," + r.ToString(Formatting.None) + ")");
+                    else
+                        PostToWeb("window.onEditorCaptionsFailed && window.onEditorCaptionsFailed(" + JsonConvert.SerializeObject((string?)r["item"] ?? "") + "," + JsonConvert.SerializeObject((string?)r["error"] ?? "") + ")");
+                };
+                EditorJobs.Start();
                 try { _form.FormClosed += (s, e) => EditorDetach(); } catch { }
             }
             return EditorProjectStore.StateJson();
@@ -31,6 +40,7 @@ namespace SpartaClips
         private void EditorDetach()
         {
             EditorProjectStore.Sink = null; EditorJobs.Sink = null; EditorJobs.PillSink = null; EditorUiLink.Post = null;
+            EditorCaptionsGen.ProgressSink = null; EditorCaptionsGen.DoneSink = null;
             try { EditorProjectStore.Flush(); } catch { }
         }
 
@@ -156,13 +166,47 @@ namespace SpartaClips
             {
                 var o = JObject.Parse(string.IsNullOrWhiteSpace(optsJson) ? "{}" : optsJson);
                 var job = EditorJobs.Enqueue(o, (string?)o["kind"] == "share" ? "share" : "export");
-                return job.ToJson().ToString(Formatting.None);
+                return EditorJobs.JobJson(job).ToString(Formatting.None);
             }
             catch (Exception ex) { return new JObject { ["error"] = ex.Message }.ToString(Formatting.None); }
         }
         public string EditorJobList() => EditorJobs.ListJson().ToString(Formatting.None);
         public bool EditorCancelJob(string id) => EditorJobs.Cancel(string.IsNullOrEmpty(id) ? null : id);
+        public bool EditorRemoveJob(string id) => EditorJobs.Remove(id ?? "");
         public void EditorClearJobs() => EditorJobs.ClearFinished();
+
+        // ── automatic captions ──
+        /// <summary>Listen to a clip (source: auto | mic | chat | game) and add its captions as one undo step. Progress →
+        /// window.onEditorCaptionsProgress(itemId, phase, p); result → onEditorCaptions(track, cues, style, info) or
+        /// onEditorCaptionsFailed(itemId, error).</summary>
+        public void EditorGenerateCaptions(string itemId, string source)
+        {
+            Task.Run(() => EditorCaptionsGen.GenerateAsync(string.IsNullOrEmpty(itemId) ? null : itemId, source, "ui", System.Threading.CancellationToken.None));
+        }
+        public bool EditorCancelCaptions() => EditorCaptionsGen.Cancel();
+        public bool EditorCaptionsReady() => EditorTranscriber.Ready;
+
+        // ── editing proxies (smooth scrubbing of big clips; exports always use the originals) ──
+        /// <summary>The proxy's URL when it is already built, else "".</summary>
+        public string EditorCachedProxy(string path)
+        {
+            try { var p = EditorProxy.CachedProxy(path); return p != null ? MainForm.EditorMediaUrl(p) : ""; } catch { return ""; }
+        }
+        /// <summary>Build (or find) the proxy → window.onEditorProxy(path, url | "" on failure, progress); progress
+        /// updates come with url = null.</summary>
+        public void EditorEnsureProxy(string path)
+        {
+            Task.Run(async () =>
+            {
+                string js(string? url, double p) => "window.onEditorProxy && window.onEditorProxy(" + JsonConvert.SerializeObject(path) + "," + (url == null ? "null" : JsonConvert.SerializeObject(url)) + "," + p.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + ")";
+                long last = 0;
+                var prog = new Progress<double>(p => { long now = Environment.TickCount64; if (now - last < 200 && p < 1) return; last = now; try { PostToWeb(js(null, p)); } catch { } });
+                string? proxy = null;
+                try { proxy = await EditorProxy.EnsureProxyAsync(path, prog, System.Threading.CancellationToken.None); }
+                catch (Exception ex) { DiagLog.Line("EDITOR", "proxy failed: " + ex.Message); }
+                try { PostToWeb(js(proxy != null ? MainForm.EditorMediaUrl(proxy) : "", proxy != null ? 1 : -1)); } catch { }
+            });
+        }
 
         /// <summary>"Render preview": a smooth small render of [t0,t1] → window.onEditorPreviewRendered(url|"", t0, t1).</summary>
         public void EditorRenderPreview(double t0, double t1)

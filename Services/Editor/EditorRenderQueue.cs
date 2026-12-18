@@ -19,6 +19,10 @@ namespace SpartaClips
     internal sealed class EditorRenderJob
     {
         public string Id = "";
+        /// <summary>What the job is for: "export" (default) or "share" (the window opens the Discord share when done).</summary>
+        public string Kind = "export";
+        /// <summary>The name shown in the queue panel.</summary>
+        public string Label = "";
         public string ProjectJson = "";
         /// <summary>The main output. Variants go next to it as "&lt;name&gt;.&lt;variant&gt;&lt;ext&gt;".</summary>
         public string OutputPath = "";
@@ -101,7 +105,7 @@ namespace SpartaClips
 
         /// <summary>Adds a render; returns its job id. Throws ArgumentException for an unreadable project or a
         /// variant the project does not have, so a broken job never enters the queue.</summary>
-        public string Enqueue(string projectJson, string outputPath, EditorEncodeOptions? options = null)
+        public string Enqueue(string projectJson, string outputPath, EditorEncodeOptions? options = null, string? label = null, string kind = "export")
         {
             if (string.IsNullOrWhiteSpace(outputPath)) throw new ArgumentException("no output path");
             var o = options?.Clone() ?? new EditorEncodeOptions();
@@ -112,6 +116,8 @@ namespace SpartaClips
             var job = new EditorRenderJob
             {
                 Id = Guid.NewGuid().ToString("N").Substring(0, 12),
+                Kind = string.IsNullOrWhiteSpace(kind) ? "export" : kind,
+                Label = label ?? Path.GetFileNameWithoutExtension(outputPath),
                 ProjectJson = projectJson,
                 OutputPath = Path.GetFullPath(outputPath),
                 Options = o,

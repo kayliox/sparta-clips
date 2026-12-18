@@ -73,7 +73,7 @@ namespace SpartaClips
             string full;
             try { full = Path.GetFullPath(path); } catch { return false; }
             bool Under(string dir) { try { return full.StartsWith(Path.GetFullPath(dir).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase); } catch { return false; } }
-            if (Under(EditorJobs.TempDir) || Under(EditorProjectStore.ProjectsDir) || Under(ClipRecorder.ClipsDir)) return true;
+            if (Under(EditorJobs.TempDir) || Under(EditorProjectStore.ProjectsDir) || Under(ClipRecorder.ClipsDir) || Under(EditorProxy.CacheDir)) return true;
             if (EditorAllowExtra.Contains(full)) return true;
             var p = EditorProjectStore.Current;
             foreach (var it in EditorProjectStore.AllItems(p))

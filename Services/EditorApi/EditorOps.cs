@@ -766,7 +766,7 @@ namespace SpartaClips
             Touch(c, it);
 
             // the bottom copy: an existing one (same pairing id) is reused, else a new track above
-            string pairId = (string?)it["id"]!;
+            string pairId = (string?)it["id"] ?? throw new ArgumentException("the clip has no id");
             var copy = Items(c).OfType<JObject>().FirstOrDefault(o => (string?)o["phonePair"] == pairId);
             if (copy == null)
             {

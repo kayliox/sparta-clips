@@ -1,7 +1,10 @@
-// Turns the editor's project (store format) into what the render engine takes (docs/EDITOR_PROJECT.md): one output
-// variant at a time (main / phone, with per-item variant overrides), text items and caption cues as transparent PNGs
-// (rendered by the editor window and uploaded; drawn here with GDI+ when the window never sent one, e.g. an API export
-// with no window open), an optional time range (snapshots, preview renders) and the output size / frame rate.
+// Turns the editor's project (store format) into what the render engine takes (docs/EDITOR_PROJECT.md). ONE engine
+// project carries every output: the engine applies the per-item variant overrides itself (variants.main / .phone), so
+// a render job makes the PC and the phone version from the same JSON. What is left to do here: solo, the phone mode
+// for full-frame clips (as variant overrides), text items as transparent PNGs (rendered by the editor window and
+// uploaded; drawn here with GDI+ when the window never sent one, e.g. an API export with no window open; one picture
+// per output canvas), an optional time range (snapshots, preview renders) and the output sizes / frame rate. Caption
+// tracks go to the engine as they are (it burns them in with libass).
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -20,18 +23,15 @@ namespace SpartaClips
 {
     internal static class EditorEngineProject
     {
-        /// <summary>True once the render engine burns caption tracks in itself (format v2). Until then caption cues
-        /// are sent as text PNG image items.</summary>
-        public static bool EngineDoesCaptions = false;
-
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
         public sealed class Options
         {
-            public string Variant = "main";
-            public int Height;            // output height (0 = the variant canvas); width follows the aspect
+            public int Height;            // main output height (0 = the canvas); width follows the aspect
+            public int PhoneHeight;       // phone output height (0 = the phone canvas, 1080x1920)
             public double Fps;            // 0 = the canvas fps
             public double T0 = 0, T1 = 0; // range; T1 <= T0 = whole project
+            public bool Phone;            // make sure the project has the phone output (export "also a phone version")
         }
 
         /// <summary>The (w, h) of a variant's canvas before output scaling.</summary>
@@ -51,13 +51,26 @@ namespace SpartaClips
         public static JObject Build(JObject proj, Options o)
         {
             var p = (JObject)proj.DeepClone();
+            if (o.Phone) EditorOps.EnsurePhoneVariant(new EditorProjectStore.OpCtx(p));
             string projId = (string?)p["id"] ?? "project";
-            var (cw, ch) = VariantCanvas(p, o.Variant);
-            int outH = o.Height > 0 ? o.Height : ch;
-            int outW = (int)Math.Round(outH * (double)cw / ch);
-            outW = Math.Max(2, outW & ~1); outH = Math.Max(2, outH & ~1);
+            var (cw, ch) = VariantCanvas(p, "main");
+            var (outW, outH) = Scaled(cw, ch, o.Height);
             double fps = o.Fps > 0 ? o.Fps : D(p["canvas"]?["fps"], 60);
             string bg = (string?)p["canvas"]?["bg"] ?? "#000000";
+
+            // the outputs: main + every output variant, each with its own (scaled) canvas
+            var variantsOut = new JArray();
+            var canvases = new List<(string name, int w, int h)> { ("main", cw, ch) };
+            foreach (var v in (p["output"]?["variants"] as JArray ?? new JArray()).OfType<JObject>())
+            {
+                string name = (string?)v["name"] ?? "";
+                if (name.Length == 0 || name == "main") continue;
+                var (vw, vh) = VariantCanvas(p, name);
+                var (sw, sh) = Scaled(vw, vh, name == "phone" ? o.PhoneHeight : 0);
+                variantsOut.Add(new JObject { ["name"] = name, ["canvas"] = new JObject { ["w"] = sw, ["h"] = sh } });
+                canvases.Add((name, vw, vh));
+            }
+            bool hasPhone = canvases.Any(x => x.name == "phone");
 
             var tracksIn = (p["tracks"] as JArray ?? new JArray()).OfType<JObject>().ToList();
             bool anySolo = tracksIn.Any(t => (bool?)t["solo"] == true);
@@ -65,7 +78,6 @@ namespace SpartaClips
             foreach (var t in tracksIn)
             {
                 string kind = (string?)t["kind"] ?? "video";
-                if (kind == "captions" && !EngineDoesCaptions) continue;
                 var nt = (JObject)t.DeepClone();
                 bool muted = (bool?)t["muted"] == true || (anySolo && (bool?)t["solo"] != true);
                 nt["muted"] = muted;
@@ -79,67 +91,46 @@ namespace SpartaClips
             {
                 var it = (JObject)src.DeepClone();
                 string type = ((string?)it["type"] ?? "video").ToLowerInvariant();
-                // per-variant overrides (box / crop / hidden); the main output honours variants.main too
-                var ov = it["variants"]?[o.Variant] as JObject;
-                if ((bool?)ov?["hidden"] == true) continue;
-                bool hasOverride = ov != null && (ov["box"] != null || ov["crop"] != null);
-                if (ov != null)
-                {
-                    if (ov["box"] is JObject b) { it["box"] = b.DeepClone(); RemoveKf(it, "box"); }
-                    if (ov["crop"] is JObject cr) { it["crop"] = cr.DeepClone(); RemoveKf(it, "crop"); }
-                    if (ov["fit"] != null) it["fit"] = ov["fit"]!.DeepClone();
-                }
-                it.Remove("variants");
-                if (o.Variant == "phone" && !hasOverride && (type == "video" || type == "image") && IsFull(it["box"]))
+                var phoneOv = it["variants"]?["phone"] as JObject;
+                bool phoneHidden = (bool?)phoneOv?["hidden"] == true;
+                bool hasPhoneGeom = phoneOv != null && (phoneOv["box"] != null || phoneOv["crop"] != null || phoneOv["fit"] != null);
+                // the phone mode for full-frame pictures without their own phone layout, as phone overrides
+                if (hasPhone && !phoneHidden && !hasPhoneGeom && (type == "video" || type == "image") && IsFull(it["box"]))
                 {
                     if (outMode == "blur")
                     {
-                        // fit the whole picture over a blurred, darkened cover copy of itself
+                        // the whole picture over a blurred, darkened cover copy of itself (the copy is phone-only)
                         var back = (JObject)it.DeepClone();
                         back["id"] = (string?)it["id"] + "_bg";
                         back["fit"] = "cover"; back["box"] = Rect(0, 0, 1, 1); back["blur"] = 40; back["opacity"] = 0.55;
                         back.Remove("trans"); back.Remove("kf");
                         back["audio"] = new JObject { ["game"] = new JObject { ["on"] = false }, ["mic"] = new JObject { ["on"] = false }, ["chat"] = new JObject { ["on"] = false } };
+                        back["variants"] = new JObject { ["main"] = new JObject { ["hidden"] = true } };
                         items.Add(back);
-                        it["fit"] = "contain";
+                        SetVariant(it, "phone", "fit", "contain");
                     }
-                    else it["fit"] = "cover";
+                    else SetVariant(it, "phone", "fit", "cover");
                 }
-                if (type == "text")
-                {
-                    var box = it["box"] as JObject ?? Rect(0.1, 0.72, 0.8, 0.16);
-                    int bw = Math.Max(2, (int)Math.Round(D(box["w"], 1) * cw)), bh = Math.Max(2, (int)Math.Round(D(box["h"], 1) * ch));
-                    var text = it["text"] as JObject ?? EditorOps.DefaultTextStyle();
-                    // font size is a fraction of the canvas's SHORT side, so a 9:16 phone frame gets readable text
-                    string png = TextPng(projId, text, bw, bh, Math.Min(cw, ch));
-                    it["type"] = "image"; it["src"] = png; it["fit"] = "fill"; it["crop"] = Rect(0, 0, 1, 1);
-                    it.Remove("text");
-                }
-                items.Add(it);
-            }
+                if (type != "text") { items.Add(it); continue; }
 
-            if (!EngineDoesCaptions)
-            {
-                // caption cues → text images on a track above everything
-                foreach (var t in tracksIn.Where(t => (string?)t["kind"] == "captions" && (bool?)t["hidden"] != true))
+                // text: one transparent picture per output canvas (the font size follows the canvas SHORT side, so a
+                // 9:16 phone frame gets readable text); each copy is hidden in the other outputs
+                var text = it["text"] as JObject ?? EditorOps.DefaultTextStyle();
+                var outs = canvases.Where(cv => (bool?)it["variants"]?[cv.name]?["hidden"] != true).ToList();
+                foreach (var (name, vw, vh) in outs)
                 {
-                    string tid = "__cap_" + (string?)t["id"];
-                    tracks.Add(new JObject { ["id"] = tid, ["kind"] = "video" });
-                    var style = t["style"] as JObject ?? EditorOps.DefaultCaptionStyle();
-                    foreach (var cue in (t["items"] as JArray ?? new JArray()).OfType<JObject>())
+                    var copy = (JObject)it.DeepClone();
+                    var box = (it["variants"]?[name]?["box"] as JObject) ?? (it["box"] as JObject) ?? Rect(0.1, 0.72, 0.8, 0.16);
+                    int bw = Math.Max(2, (int)Math.Round(D(box["w"], 1) * vw)), bh = Math.Max(2, (int)Math.Round(D(box["h"], 1) * vh));
+                    copy["type"] = "image"; copy["src"] = TextPng(projId, text, bw, bh, Math.Min(vw, vh));
+                    copy["fit"] = "fill"; copy["crop"] = Rect(0, 0, 1, 1);
+                    copy.Remove("text");
+                    if (outs.Count > 1)
                     {
-                        string txt = (string?)cue["text"] ?? "";
-                        if (txt.Trim().Length == 0) continue;
-                        var (text, box) = CaptionAsText(style, txt);
-                        int bw = Math.Max(2, (int)Math.Round(box.w * cw)), bh = Math.Max(2, (int)Math.Round(box.h * ch));
-                        string png = TextPng(projId, text, bw, bh, Math.Min(cw, ch));
-                        items.Add(new JObject
-                        {
-                            ["id"] = (string?)cue["id"], ["track"] = tid, ["type"] = "image", ["src"] = png,
-                            ["start"] = D(cue["start"], 0), ["dur"] = D(cue["dur"], 1), ["fit"] = "fill",
-                            ["box"] = Rect(box.x, box.y, box.w, box.h),
-                        });
+                        copy["id"] = (string?)it["id"] + (name == "main" ? "" : "_" + name);
+                        foreach (var other in canvases) if (other.name != name) SetVariant(copy, other.name, "hidden", true);
                     }
+                    items.Add(copy);
                 }
             }
 
@@ -155,9 +146,29 @@ namespace SpartaClips
                 ["items"] = items,
             };
             if (o.T1 > o.T0) outJ["duration"] = Math.Round(o.T1 - o.T0, 6);
-            if (p["output"]?["loudness"] is JObject loud && o.T1 <= o.T0) outJ["output"] = new JObject { ["loudness"] = loud.DeepClone() };
+            var output = new JObject();
+            // loudness is always passed through: the engine levels v2 projects when it is missing, so a range render
+            // (preview) must carry the user's choice too
+            output["loudness"] = p["output"]?["loudness"] is JObject loud ? loud.DeepClone() : new JObject { ["on"] = true, ["lufs"] = -14 };
+            if (variantsOut.Count > 0) output["variants"] = variantsOut;
+            outJ["output"] = output;
             if (p["markers"] is JArray mk) outJ["markers"] = mk.DeepClone();
             return outJ;
+        }
+
+        private static (int w, int h) Scaled(int w, int h, int height)
+        {
+            int oh = height > 0 ? height : h;
+            int ow = (int)Math.Round(oh * (double)w / h);
+            return (Math.Max(2, ow & ~1), Math.Max(2, oh & ~1));
+        }
+
+        /// <summary>it.variants[variant][key] = value (creating the objects; never "x = p[k] ?? new" — see EditorOps.Child).</summary>
+        private static void SetVariant(JObject it, string variant, string key, JToken value)
+        {
+            if (it["variants"] is not JObject vs) { vs = new JObject(); it["variants"] = vs; }
+            if (vs[variant] is not JObject v) { v = new JObject(); vs[variant] = v; }
+            v[key] = value;
         }
 
         private static JArray ShiftCues(JArray? cues, Options o)
@@ -171,26 +182,6 @@ namespace SpartaClips
         {
             if (box is not JObject b) return true;
             return Math.Abs(D(b["x"], 0)) < 0.01 && Math.Abs(D(b["y"], 0)) < 0.01 && Math.Abs(D(b["w"], 1) - 1) < 0.01 && Math.Abs(D(b["h"], 1) - 1) < 0.01;
-        }
-        private static void RemoveKf(JObject it, string prop) { if (it["kf"] is JObject kf) { kf.Remove(prop); if (!kf.HasValues) it.Remove("kf"); } }
-
-        /// <summary>A caption cue drawn like a text item: style → text style, position → a 2-line box around pos.</summary>
-        public static (JObject text, (double x, double y, double w, double h) box) CaptionAsText(JObject style, string txt)
-        {
-            var text = EditorOps.DefaultTextStyle();
-            text["value"] = txt;
-            text["font"] = (string?)style["font"] ?? "Segoe UI";
-            text["size"] = D(style["size"], 0.055);
-            text["bold"] = (bool?)style["bold"] ?? true;
-            text["color"] = (string?)style["color"] ?? "#ffffff";
-            text["align"] = (string?)style["align"] ?? "center";
-            text["valign"] = "middle";
-            if (style["outline"] is JObject ol) text["outline"] = ol.DeepClone();
-            if (style["bg"] is JObject bgo) text["bg"] = bgo.DeepClone();
-            text["shadow"] = new JObject { ["on"] = false };
-            double x = D(style["pos"]?["x"], 0.5), y = D(style["pos"]?["y"], 0.86);
-            double w = 0.9, h = Math.Min(0.4, D(style["size"], 0.055) * 3.2);
-            return (text, (Math.Clamp(x - w / 2, -0.5, 1), Math.Clamp(y - h / 2, -0.5, 1), w, h));
         }
 
         private static JObject Rect(double x, double y, double w, double h) => new JObject { ["x"] = x, ["y"] = y, ["w"] = w, ["h"] = h };

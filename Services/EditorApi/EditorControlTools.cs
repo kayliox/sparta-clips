@@ -67,16 +67,23 @@ namespace SpartaClips
                 {
                     ["t0"] = P("number", "start seconds"), ["t1"] = P("number", "end seconds"), ["height"] = P("integer", "default 540"),
                 }, "t0", "t1"),
-                Tool("export", "Queue an export of the current project (same options as the Export dialog). Returns a job id.", new JObject
+                Tool("export", "Queue an export of the current project in the render queue (same options as the Export dialog). One job makes the PC version and, with phone, the 9:16 version next to it as <name>.phone.<ext>. Returns the job (id, planned files).", new JObject
                 {
                     ["path"] = P("string", "output file (default: Videos\\Sparta Clips\\Exports\\<project>.<ext>)"),
-                    ["container"] = P("string", "mp4 (default), mov, mkv"), ["codec"] = P("string", "h264 (default) or hevc"),
+                    ["container"] = P("string", "mp4 (default), mov, mkv"), ["codec"] = P("string", "h264 (default), hevc or av1"),
+                    ["quality"] = P("string", "high (default), normal or small"),
                     ["height"] = P("integer", "output height, 0 = the canvas size"), ["fps"] = P("number", "0 = the canvas rate"),
-                    ["phone"] = P("boolean", "also make the 9:16 phone version"), ["phonePath"] = P("string", "phone output file"),
+                    ["phone"] = P("boolean", "also make the 9:16 phone version"), ["phoneHeight"] = P("integer", "phone output height, 0 = 1920"),
                     ["phoneMode"] = P("string", "crop (default) or blur: what the phone version shows for clips without their own phone crop"),
                 }),
-                Tool("job_status", "Status of an export job (or all jobs).", new JObject { ["id"] = P("string", "job id (omit for all)") }),
-                Tool("cancel_job", "Cancel an export job (omit id = the running one).", new JObject { ["id"] = P("string", "job id") }),
+                Tool("job_status", "Status of a render-queue job (or all jobs): state queued|running|done|failed|cancelled, progress, files.", new JObject { ["id"] = P("string", "job id (omit for all)") }),
+                Tool("cancel_job", "Cancel a render-queue job (omit id = the running one). Its files are removed.", new JObject { ["id"] = P("string", "job id") }),
+                Tool("remove_job", "Remove a finished job from the render queue list (its files stay).", new JObject { ["id"] = P("string", "job id") }, "id"),
+                Tool("generate_captions", "Automatic captions for a clip on the timeline: listens to its sound (speech recognition on this PC; the first use downloads about 200 MB) and puts timed captions with word highlighting on the captions track (one undo step; cues of other clips stay). Returns the recognised text.", new JObject
+                {
+                    ["id"] = P("string", "the video item's id (default: the first clip on the timeline)"),
+                    ["source"] = P("string", "auto (default: mic, else chat, else game), mic, chat or game"),
+                }),
             };
         }
 
@@ -205,17 +212,27 @@ namespace SpartaClips
                             EditorProjectStore.Apply(new JArray(new JObject { ["op"] = "set_project", ["set"] = new JObject { ["output"] = new JObject { ["phone"] = new JObject { ["mode"] = mode } } } }), "api", "Phone version");
                         }
                         var job = EditorJobs.Enqueue(opts);
-                        return Ok(job.ToJson());
+                        return Ok(EditorJobs.JobJson(job));
                     }
                     case "job_status":
                     {
                         string? id = (string?)a["id"];
                         if (string.IsNullOrEmpty(id)) return Ok(EditorJobs.ListJson());
                         var j = EditorJobs.Get(id!);
-                        return j == null ? Err("no job '" + id + "'") : Ok(j.ToJson());
+                        return j == null ? Err("no job '" + id + "'") : Ok(EditorJobs.JobJson(j));
                     }
                     case "cancel_job":
                         return EditorJobs.Cancel((string?)a["id"]) ? Ok(new JObject { ["cancelled"] = true }) : Err("no running or queued job with that id");
+                    case "remove_job":
+                        return EditorJobs.Remove((string?)a["id"] ?? "") ? Ok(new JObject { ["removed"] = true }) : Err("no finished job with that id");
+                    case "generate_captions":
+                    {
+                        UiShowEditor();
+                        var r = await EditorCaptionsGen.GenerateAsync((string?)a["id"], (string?)a["source"], "api", CancellationToken.None);
+                        if ((bool?)r["ok"] != true) return Err("no captions: " + (string?)r["error"]);
+                        var s = (JObject)r.DeepClone(); s.Remove("style");
+                        return Ok(s);
+                    }
                     default:
                         return Err("unknown tool '" + name + "'");
                 }
