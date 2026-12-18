@@ -648,7 +648,8 @@ namespace SpartaClips
             double start = Num(jo["start"], 0), dur = Num(jo["dur"], 0), inP = kind == "image" ? 0 : Math.Max(0, Num(jo["in"], 0));
             // timeline time cut off at the front consumes source at the item's speed
             double speed0 = kind == "video" && jo["ramp"] is not JArray ? Math.Clamp(Num(jo["speed"], 1), MinSpeed, MaxSpeed) : 1;
-            if (start < 0) { dur += start; if (kind != "image") inP -= start * speed0; start = 0; }
+            double cut = 0;   // item-local seconds cut off at the front (a range render starting inside the item)
+            if (start < 0) { cut = -start; dur += start; if (kind != "image") inP -= start * speed0; start = 0; }
             if (dur <= 0) return null;
             long sf = (long)Math.Round(start * c.FpsNum / c.FpsDen), ef = (long)Math.Round((start + dur) * c.FpsNum / c.FpsDen);
             if (ef <= sf) return null;
@@ -693,6 +694,22 @@ namespace SpartaClips
                 it.KfCrop = ParseKeys(kf["crop"], rf, rd);
                 it.KfBox = ParseKeys(kf["box"], rf, rd);
                 it.KfOpacity = ParseKeys(kf["opacity"], new[] { "v" }, new[] { 1.0 });
+            }
+            if (cut > 0)
+            {
+                // the front was cut off: item-local time now starts `cut` seconds in. Keys move left by the same amount
+                // (a key may sit before 0; the segment across 0 keeps its exact curve), a speed ramp consumes the
+                // source it really covers in the cut part, and a fade-in that was partly cut ends where it did.
+                if (it.Map.Ramp != null && kind == "video")
+                {
+                    const int steps = 2000;
+                    double used = 0;
+                    for (int s = 0; s < steps; s++) used += it.Map.SpeedAt((s + 0.5) * cut / steps) * cut / steps;
+                    it.In = Math.Max(0, it.In + used - cut * speed0);
+                    ShiftKeys(it.Map.Ramp, cut);
+                }
+                ShiftKeys(it.KfCrop, cut); ShiftKeys(it.KfBox, cut); ShiftKeys(it.KfOpacity, cut);
+                it.FadeIn = Math.Max(0, it.FadeIn - cut);
             }
             if (kind == "audio" && jo["duck"] is JObject dk)
             {

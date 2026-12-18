@@ -63,6 +63,14 @@ namespace SpartaClips
             return list.Count == 0 ? null : list;
         }
 
+        /// <summary>Moves every key <paramref name="by"/> seconds earlier (keys may end up before 0: evaluation stays
+        /// exact, including eased segments that cross 0).</summary>
+        private static void ShiftKeys(List<Key>? keys, double by)
+        {
+            if (keys == null || by == 0) return;
+            foreach (var k in keys) k.T -= by;
+        }
+
         private static double[] EvalKeys(List<Key> keys, double t)
         {
             if (t <= keys[0].T) return keys[0].V;
