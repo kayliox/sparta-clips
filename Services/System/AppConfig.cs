@@ -140,6 +140,8 @@ namespace SpartaClips
             return v is "tl" or "tc" or "br" or "bl" or "bc" ? v : "tr";
         }
         public static bool AutoUpdate() => (bool?)Settings()["autoUpdate"] ?? true;   // check GitHub for new builds + ask before installing
+        /// <summary>Gallery / editor bin: play a small preview of a clip while the mouse is over its card (default on).</summary>
+        public static bool HoverPreviews() => (bool?)Settings()["hoverPreviews"] ?? true;
 
         // ── Per-game capture profiles: override fps/bitrate/resolution for games whose title/exe CONTAINS "match"
         //    (case-insensitive). Applied at full-recording start only; the replay ring stays on the global settings. ──

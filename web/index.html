@@ -315,6 +315,19 @@
               </div>
             </div>
 
+            <!-- Gallery: live hover previews (web/hover-preview.js + Services/Capture/HoverPreview.cs). -->
+            <div class="panel section collapsible">
+              <div class="section-head"><div><h3>Gallery</h3><p>How clips look in the gallery and the editor's clip list.</p></div></div>
+              <div class="setting-row">
+                <div class="label"><strong>Live previews on hover</strong><span>Point at a clip to play a small, silent preview; move the mouse across the picture to scrub. Previews are made in the background, never while a game is in front or a clip is being recorded.</span></div>
+                <button class="toggle" id="toggleHoverPreviews" role="switch" aria-checked="true" aria-label="Live previews on hover"></button>
+              </div>
+              <div class="setting-row">
+                <div class="label"><strong>Preview cache</strong><span id="hoverCacheHint">Small copies of your clips, kept under 2 GB. Cleared previews are made again when needed.</span></div>
+                <button class="action-btn" id="clearHoverCacheBtn">Clear preview cache</button>
+              </div>
+            </div>
+
             <!-- App shell settings (standalone-only): arm policy, autostart, close behaviour, quit + logs. -->
             <div class="panel section collapsible">
               <div class="section-head"><div><h3>General</h3><p>App startup and window behaviour.</p></div></div>
@@ -515,6 +528,7 @@
   <div class="toast-wrap" id="toastWrap" role="status" aria-live="polite" aria-atomic="false"></div>
 
   <script src="app.js"></script>
+  <script src="hover-preview.js"></script>
   <script src="editor-core.js"></script>
   <script src="editor-preview.js"></script>
   <script src="editor-timeline.js"></script>

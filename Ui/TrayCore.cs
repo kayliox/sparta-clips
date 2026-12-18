@@ -86,6 +86,7 @@ namespace SpartaClips
                     }
                 }
                 catch { }
+                try { HoverPreview.OnRecorderEvent(ev, json); } catch { }   // saves pause the preview warmer; a saved clip is warmed first
                 try { WebSink?.Invoke(ev, json ?? "{}"); } catch { }
             };
 
@@ -104,6 +105,7 @@ namespace SpartaClips
             // of blocking the message pump — which also hosts the LL keyboard hook (a stall risks OS hook eviction).
             Task.Run(() => { try { bool warm = HardwareAv1.Available; warm |= Av1Transcoder.HasHardwareAv1(); } catch { } });
             Task.Run(ClipRecorder.RequestBorderlessCaptureAsync);   // hide the Win11 yellow capture border (before the first capture rolls)
+            HoverPreview.Start();   // gallery hover previews: warms the cache in the background, never over a game
 
             if (!startHidden) OpenWindow(null);
             else ShowFirstRunTrayHint();   // silent launch → tell the user (once) it's alive in the tray

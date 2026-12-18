@@ -58,7 +58,7 @@ namespace SpartaClips
         {
             lock (_lock)
             {
-                _debounce ??= new Timer(_ => { try { TrayCore.WebSink?.Invoke("library", "{}"); } catch { } });
+                _debounce ??= new Timer(_ => { try { HoverPreview.MarkDirty(); } catch { } try { TrayCore.WebSink?.Invoke("library", "{}"); } catch { } });
                 _debounce.Change(delayMs, Timeout.Infinite);
             }
         }

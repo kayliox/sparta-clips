@@ -71,6 +71,8 @@ namespace SpartaClips
         public static bool Delete(string name)
         {
             var p = Resolve(name); if (p == null) return false;
+            string? hoverKey = HoverPreview.KeyOf(p);   // before the file is gone: the key needs its size + time
+            HoverPreview.ReleaseFile(p);
             Exception? last = null;
             for (int attempt = 0; attempt < 20; attempt++)
             {
@@ -84,6 +86,7 @@ namespace SpartaClips
             TryDelete(ClipRecorder.MicSidecar(p)); TryDelete(ClipRecorder.ChatSidecar(p)); TryDelete(ClipRecorder.MarksSidecar(p));
             TryDelete(Removed(ClipRecorder.MicSidecar(p))); TryDelete(Removed(ClipRecorder.ChatSidecar(p)));
             TryDelete(ClipFfmpeg.ProxyPathFor(p));
+            HoverPreview.Forget(hoverKey);
             DiagLog.Line("CLIP", "deleted " + Path.GetFileName(p));
             return true;
         }
@@ -136,11 +139,14 @@ namespace SpartaClips
                     File.Exists(Path.Combine(ClipRecorder.EditedDir, stem + ".mp4"))) { DiagLog.Line("CLIP", "rename refused: name taken " + stem); return false; }
                 // A just-renamed/just-recorded clip is briefly held open by the thumbnail/probe job (ffmpeg opens
                 // without FILE_SHARE_DELETE), so a quick second rename failed silently. Retry for ~2 s.
+                string? hoverKey = HoverPreview.KeyOf(src);
+                HoverPreview.ReleaseFile(src);
                 for (int i = 0; ; i++)
                 {
                     try { File.Move(src, dst); break; }
                     catch (IOException) when (i < 10) { System.Threading.Thread.Sleep(200); }
                 }
+                HoverPreview.Renamed(hoverKey, dst);
                 string micSrc = ClipRecorder.MicSidecar(src);   // carry the sidecars along
                 if (File.Exists(micSrc)) { try { File.Move(micSrc, ClipRecorder.MicSidecar(dst)); } catch { } }
                 string chatSrc = ClipRecorder.ChatSidecar(src);

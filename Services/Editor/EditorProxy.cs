@@ -5,8 +5,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -76,26 +74,9 @@ namespace SpartaClips
         /// being built are kept.</summary>
         public static void Trim(string? keep = null)
         {
-            try
-            {
-                if (!Directory.Exists(CacheDir)) return;
-                HashSet<string> busy;
-                lock (_gate) busy = new HashSet<string>(_building.Keys, StringComparer.Ordinal);
-                var files = new DirectoryInfo(CacheDir).GetFiles("*.mp4").OrderBy(f => f.LastAccessTimeUtc).ToList();
-                long total = files.Sum(f => f.Length);
-                foreach (var f in files)
-                {
-                    if (total <= MaxCacheBytes) break;
-                    string k = Path.GetFileNameWithoutExtension(f.Name);
-                    if (busy.Contains(k) || string.Equals(f.FullName, keep, StringComparison.OrdinalIgnoreCase)) continue;
-                    long len = f.Length;   // read first: a deleted FileInfo has no length
-                    try { f.Delete(); total -= len; EditorHost.Log("[proxy] cache full, removed " + f.Name); } catch { }
-                }
-                // half-written leftovers of a crash
-                foreach (var t in Directory.GetFiles(CacheDir, "*.building-*"))
-                    if (File.GetLastWriteTimeUtc(t) < DateTime.UtcNow.AddHours(-1)) try { File.Delete(t); } catch { }
-            }
-            catch { }
+            HashSet<string> busy;
+            lock (_gate) busy = new HashSet<string>(_building.Keys, StringComparer.Ordinal);
+            FileCache.TrimLru(CacheDir, MaxCacheBytes, busy, keep, s => EditorHost.Log("[proxy] " + s));
         }
 
         // ───────────────────────────── internals ─────────────────────────────
@@ -133,19 +114,8 @@ namespace SpartaClips
             return null;
         }
 
-        private static string Key(string src)
-        {
-            var fi = new FileInfo(src);
-            if (!fi.Exists) throw new FileNotFoundException("not found", src);
-            string id = fi.FullName.ToLowerInvariant() + "|" + fi.Length.ToString(CultureInfo.InvariantCulture) + "|" + fi.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture);
-            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id))).Substring(0, 24).ToLowerInvariant();
-        }
-
-        private static void Touch(string path)
-        {
-            // NTFS does not keep access times by default: the LRU order is our own stamp
-            try { File.SetLastAccessTimeUtc(path, DateTime.UtcNow); } catch { }
-        }
+        private static string Key(string src) => FileCache.Key(src);
+        private static void Touch(string path) => FileCache.Touch(path);
 
         private static async Task<string?> BuildAsync(string src, string dst, string key, Shared sh)
         {

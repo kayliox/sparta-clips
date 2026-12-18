@@ -544,6 +544,13 @@
   // ── bin ──
   function wireBin() {
     $$(".ed-tabs button").forEach(b => b.addEventListener("click", () => { ui.binTab = b.dataset.tab; saveUi(); renderBin(); }));
+    // Live hover previews on the clip cards (the shared player in web/hover-preview.js). Paused while the editor plays
+    // back, so it never competes with the main preview for decoding; a drag to the timeline stops it.
+    const bin = $("#edBin");
+    if (bin && window.SCHover) window.SCHover.attach(bin, {
+      card: ".ed-clip", thumb: ".ed-clip-th", name: el => el.dataset.name || "", scroller: bin,
+      blocked: () => !!pv.playing || !visible || (SC && SC.view !== "editor"),
+    });
     renderBin();
   }
   E.refreshBin = () => { if (mounted && visible) renderBin(); };
@@ -572,6 +579,7 @@
         el.addEventListener("dragstart", (e) => { E.dragMedia = { kind: "clip", name, dur: (c && c.duration) || 10 }; e.dataTransfer.setData("text/plain", name); e.dataTransfer.effectAllowed = "copy"; });
         el.addEventListener("dragend", () => { E.dragMedia = null; tl.dropGhost = null; tl.snapLine = null; tl.invalidate(); });
       });
+      if (window.SCHover) window.SCHover.scan(box);   // rebuilt cards: re-observe them for the warm queue
     } else if (ui.binTab === "media") {
       const used = new Map();
       for (const it of E.items()) if (it.src && !it.clip) used.set(it.src, E.kind(it));

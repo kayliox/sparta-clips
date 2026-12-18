@@ -90,6 +90,10 @@
       ensureThumb:      (n)          => call(b => b.EnsureThumb(String(n))),
       ensureClipInfo:   (n)          => call(b => b.EnsureClipInfo(String(n))),
       ensureHevcProxy:  (n)          => call(b => b.EnsureHevcProxy(String(n))),
+      // live hover previews (web/hover-preview.js talks to the bridge itself; these serve the Settings rows)
+      setHoverPreviews: (on)         => call(b => b.SetHoverPreviews(!!on)),
+      hoverCacheInfo:   ()           => call(b => b.HoverCacheInfo()),       // → window.onHoverCache({bytes,count})
+      clearHoverCache:  ()           => call(b => b.ClearHoverCache()),      // → window.onHoverCache({bytes,count,freed})
     ensureScrubProxy: (n)          => call(b => b.EnsureScrubProxy(String(n))),
       deleteMic:        (n)          => call(b => b.DeleteMic(String(n))),
       deleteChat:       (n)          => call(b => b.DeleteChat(String(n))),
@@ -1055,7 +1059,19 @@
     { const t = $("#toggleOverlay"); if (t) t.setAttribute("aria-checked", String(state.settings.overlayEnabled !== false)); }
     { const e = $("#setOverlayPos"); if (e) e.value = state.settings.overlayPos || "tr"; }
     { const t = $("#toggleAutoUpdate"); if (t) t.setAttribute("aria-checked", String(state.settings.autoUpdate !== false)); }
+    { const t = $("#toggleHoverPreviews"); if (t) t.setAttribute("aria-checked", String(state.settings.hoverPreviews !== false)); }
+    clipsNative.hoverCacheInfo();
   }
+  // Settings · Gallery: "Clear preview cache (x MB)" carries the cache's current size.
+  function hoverMB(b) { const mb = (b || 0) / 1048576; return mb >= 1024 ? (mb / 1024).toFixed(1) + " GB" : (mb >= 10 ? Math.round(mb) : mb.toFixed(1)).toString().replace(/\.0$/, "") + " MB"; }
+  window.onHoverCache = (info) => {
+    try {
+      const b = (info && info.bytes) || 0, n = (info && info.count) || 0;
+      const btn = $("#clearHoverCacheBtn"); if (btn) { btn.textContent = "Clear preview cache (" + hoverMB(b) + ")"; btn.disabled = n === 0; }
+      const h = $("#hoverCacheHint"); if (h) h.textContent = n ? n + " preview" + (n === 1 ? "" : "s") + " · " + hoverMB(b) + " of 2 GB. Cleared previews are made again when needed." : "Empty. Previews are made in the background as you browse.";
+      if (info && info.freed != null) showToast("Preview cache cleared", hoverMB(info.freed) + " freed");
+    } catch {}
+  };
   // A small icon per settings section (matched by keyword in the group heading), for scannable nav chips.
   function sectionIcon(title) {
     const t = (title || "").toLowerCase();
@@ -1066,6 +1082,7 @@
     if (t.includes("audio")) return S('<path d="M4 9v6h4l5 4V5L8 9z"></path><path d="M17 8.5a5 5 0 0 1 0 7"></path>');
     if (t.includes("automation") || t.includes("storage")) return S('<path d="M13 2 4 14h7l-1 8 9-12h-7z"></path>');
     if (t.includes("replay")) return S('<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"></path><path d="M3.5 4.5v5h5"></path>');
+    if (t.includes("gallery")) return S('<rect x="3" y="4" width="8" height="7" rx="1.5"></rect><rect x="13" y="4" width="8" height="7" rx="1.5"></rect><rect x="3" y="13" width="8" height="7" rx="1.5"></rect><path d="m15 14.5 4 2.5-4 2.5z"></path>');
     if (t.includes("folder") || t.includes("hotkey")) return S('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>');
     return S('<line x1="4" y1="8" x2="20" y2="8"></line><circle cx="9" cy="8" r="2"></circle><line x1="4" y1="16" x2="20" y2="16"></line><circle cx="15" cy="16" r="2"></circle>');
   }
@@ -1157,6 +1174,13 @@
         showToast("Recording indicator", "Moves to the " + e.options[e.selectedIndex].text.toLowerCase() + " — takes effect right away, even mid-recording.");
     }); }
     { const t = $("#toggleOverlay"); if (t) t.addEventListener("click", () => { const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on)); state.settings.overlayEnabled = on; save(); showToast("Recording indicator", on ? "A ● REC timer shows over the game while recording." : "Off — no in-game recording indicator."); }); }
+    { const t = $("#toggleHoverPreviews"); if (t) t.addEventListener("click", () => {
+        const on = t.getAttribute("aria-checked") !== "true"; t.setAttribute("aria-checked", String(on));
+        state.settings.hoverPreviews = on; save();
+        if (window.SCHover) window.SCHover.setEnabled(on); else clipsNative.setHoverPreviews(on);
+        showToast("Live previews", on ? "On: point at a clip to preview it." : "Off: cards show a still picture.");
+    }); }
+    { const b = $("#clearHoverCacheBtn"); if (b) b.addEventListener("click", () => { b.disabled = true; clipsNative.clearHoverCache(); }); }
     { const b = $("#addGameProfile"); if (b) b.addEventListener("click", () => { gameProfilesList().push({ match: "", fps: (state.settings.captureFps | 0) || 120, resH: (state.settings.captureResH | 0) || 1080, mbps: (state.settings.captureBitrate | 0) || 20 }); save(); renderGameProfiles(); const el = $("#gameProfiles"); const inp = el && el.querySelector(".gp-row:last-child .gp-match"); if (inp) inp.focus(); }); }
     renderGameProfiles();
     renderAutoRec();
@@ -1849,6 +1873,7 @@
     });
     applyGalSearch(host);
     paintRecElapsed();
+    if (window.SCHover) window.SCHover.scan(host);   // re-observe the rebuilt cards (warm queue) + carry a playing preview over
   }
   // Drop a deleted clip's persisted bookmarks/segments — without this every gallery-side delete leaked its entries
   // into state forever (and every save() re-serializes the whole blob).
