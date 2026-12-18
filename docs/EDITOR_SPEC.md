@@ -59,7 +59,31 @@ polished and precise ("truly feel like I have the control"). Render engine + pro
     - When an API change arrives, the UI briefly highlights the changed item and moves the playhead to it.
     - Keep the op format documented in `docs/EDITOR_PROJECT.md` (one schema for UI, API and saved projects).
 15. **Extensible model.** Leave room in the item schema for keyframes (position/zoom over time), speed, and caption
-    items, even if not built in the first pass.
+    items, even if not built in the first pass. (Superseded by item 16: all of them are now in scope.)
+16. **Added 2026-12-18 (user: "do em all").** All ten recommendations are in scope:
+    1. **Proxy preview**: small fast proxies per source (cached, keyed by path + mtime) so scrubbing and playback
+       in the editor are instant; final render always uses the originals.
+    2. **Zoom/pan keyframes** on any visual item (crop and box over time, with easing), e.g. zoom into a kill.
+    3. **Phone layout from two crops**: one action turns a 21:9 clip into a 9:16 phone layout (e.g. top = one
+       crop, bottom = another crop of the same clip), used by the phone version of the export.
+    4. **Slow motion and speed ramps**, made for 120 fps clips (120 -> 30 = clean 4x slow motion), with an
+       optional frame blend / motion interpolation for slower than the source allows.
+    5. **Auto-captions** from the mic (and optionally chat/game) track, offline (whisper.cpp, model downloaded on
+       first use), word timings, editable caption items, styled and burned in.
+    6. **Music ducking**: music dips automatically under mic/chat speech (amount, attack, release).
+    7. **Bookmarks on the editor timeline**: the clip's saved marks show on its timeline item; project markers too.
+    8. **Loudness levelling** to -14 LUFS (two-pass) on export, on by default, with a switch.
+    9. **Share to Discord from the editor**, same flow as the clip page share.
+    10. **Render queue**: queue several exports (incl. PC + phone versions), run one after another at
+        BelowNormal priority, progress per job, cancel, survives closing the editor.
+    - Contract for the new fields: `docs/EDITOR_PROJECT.md` (format v2). Owner of the engine-side work (render
+      engine, captions, proxies, queue service): the engine lane; the UI lane builds the editor UI, store, API
+      and wiring on top.
+17. **Feel.** The UI must be as snappy and polished as possible: no visible lag on drag/trim/zoom (60+ fps
+    interaction, work off the main thread, rAF-batched updates), smooth Ctrl+wheel zoom anchored at the mouse,
+    magnetic snapping with visible guides, hover states, tooltips with shortcuts, keyboard-first editing. Follow
+    the open-source FilmCraft editor (MIT/Apache, `storytold/filmcraft`) as closely as possible for ideas:
+    timeline behaviour, tools, inspector layout, markers, ducking and loudness UI, captions track.
 
 ## Resources (user's PC: Radeon RX 7900 XTX, Ryzen X3D)
 
