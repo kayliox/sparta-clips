@@ -132,6 +132,10 @@ they replace its static value; before the first key the first value holds,
 after the last key the last. Missing fields take the defaults (rect = 0,0,1,1;
 opacity = 1).
 
+An item with a negative `start` (a range render that begins inside it) is cut
+at 0: its keyframes, speed ramp and fade-in move with the cut, so the picture
+at each moment is the same as in the full render.
+
 The `ease` of a key shapes the segment that LEAVES it (u = 0..1 between the two
 keys, value = a + (b - a) * e(u)):
 
@@ -174,9 +178,11 @@ Two-crop phone layout (the `phone_layout` op): the clip shows the top crop in
 bottom crop in `{0, split, 1, 1 - split}` and carries `variants.main.hidden`.
 Use `fit: cover` (or a crop with the box's shape) so each half fills its box.
 
-Note: EditorEngineProject currently applies the variants itself and sends the
-engine a ready project per variant; the engine's own variant support gives the
-same result and is used by RenderAsync callers that pass a variant name.
+The editor sends the engine one project that carries every output
+(EditorEngineProject builds it); the engine applies the variant overrides
+itself. One render-queue job renders the main output and then each variant
+from that same project, the phone file next to the main one as
+`<name>.phone.<ext>`.
 
 ## Transitions
 

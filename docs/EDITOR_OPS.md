@@ -134,3 +134,10 @@ Each op is an object with `"op"` plus its fields.
 |---|---|---|
 | `add_caption` | `start`, `dur`, `text`, `words?`, `track?` | makes a captions track when there is none |
 | `set_captions` | `items: [{start, dur, text, words?}]`, `style?`, `track?` | replaces every cue of the track (generated captions land as one undo step) |
+
+Automatic captions (the inspector's "Generate captions" button, the bridge's
+`EditorGenerateCaptions(itemId, source)` and the control API's
+`generate_captions`) listen to one clip's sound (mic, else chat, else game, or
+the source picked) and send one `set_captions` to the first captions track:
+cues that overlap the clip's time on the timeline are replaced, the others
+stay. Undo removes them in one step.

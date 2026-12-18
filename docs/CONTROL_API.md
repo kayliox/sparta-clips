@@ -49,9 +49,14 @@ Turning the switch off stops the server at once.
 | `seek` `{t}`, `play`, `pause` | the window's playhead and playback |
 | `snapshot` `{t?, width?, variant?, source?}` | PNG of the picture at `t`. `source: "render"` (default) uses the export engine, `"preview"` the open window |
 | `render_preview` `{t0, t1, height?}` | a short preview video of a range; also shown in the window |
-| `export` `{path?, container?, codec?, height?, fps?, phone?, phonePath?, phoneMode?}` | queue an export like the Export dialog; returns a job id |
-| `job_status` `{id?}` | one job or all of them |
-| `cancel_job` `{id?}` | cancel a job (default: the running one) |
+| `export` `{path?, container?, codec?, quality?, height?, fps?, phone?, phoneHeight?, phoneMode?}` | queue an export in the render queue, like the Export dialog. One job makes the PC version and, with `phone`, the 9:16 version next to it as `<name>.phone.<ext>`. Container mp4, mov or mkv (written directly). Returns the job id and its planned files |
+| `job_status` `{id?}` | one job or all of them: state (queued, running, done, failed, cancelled), progress, files |
+| `cancel_job` `{id?}` | cancel a job (default: the running one); its unfinished files are removed |
+| `remove_job` `{id}` | remove a finished job from the queue list; its files stay |
+| `generate_captions` `{id?, source?}` | automatic captions for a clip on the timeline (default: the first clip). `source`: auto (mic, else chat, else game), mic, chat or game. Speech recognition runs on this PC; the first use downloads about 200 MB with progress in the window. The cues land on the captions track as one undo step; returns the recognised text |
+
+The render queue survives a restart: a job that was running when the app
+closed goes back to the queue and starts again.
 
 A library clip goes on the timeline with
 `{"op": "add_item", "item": {"clip": "<name from list_clips>", "track": "v1", "start": 0}}`.
