@@ -380,7 +380,16 @@
         <div class="ed-vsplit" id="edSplitBin" data-side="bin" role="separator" aria-orientation="vertical" aria-label="Resize the media panel" title="Drag to resize · double-click to reset"></div>
         <section class="ed-center">
           <div class="ed-stage" id="edStage"><div class="ed-canvas-wrap" id="edCanvasWrap"><canvas id="edCanvas"></canvas><div class="ed-ov" id="edOv"></div></div>
-            <div class="ed-empty" id="edEmpty" hidden><div class="ed-empty-t">Start with a clip</div><div class="ed-empty-s">Click a clip on the left (or drag it to the timeline). Add photos, music and text from the Media tab.</div></div></div>
+            <div class="ed-empty" id="edEmpty" hidden><div class="ed-empty-t">Start with a clip</div><div class="ed-empty-s">Click a clip on the left (or drag it to the timeline). Add photos, music and text from the Media tab.</div></div>
+            <div class="ed-fs-bar" id="edFsBar">
+              <button class="ed-play-btn" id="edFsPlay" title="Play / pause (Space)">${svg('<path d="M7 5l12 7-12 7z" fill="currentColor"/>')}</button>
+              <span class="ed-fs-time" id="edFsTime">0:00.00</span>
+              <div class="ed-fs-scrub" id="edFsScrub" role="slider" aria-label="Playhead" tabindex="-1"><div class="ed-fs-track"><div class="ed-fs-fill" id="edFsFill"></div></div><div class="ed-fs-knob" id="edFsKnob"></div></div>
+              <span class="ed-fs-time ed-fs-dur" id="edFsDur">0:00.00</span>
+              <div class="seg ed-variant" id="edFsVariant" title="Main or phone version (P)"><button class="seg-btn" data-v="main">Main</button><button class="seg-btn" data-v="phone">${svg('<rect x="7" y="2" width="10" height="20" rx="2"/>', 13)} Phone</button></div>
+              <input type="range" class="ed-vol" id="edFsVol" min="0" max="1" step="0.01" title="Preview volume">
+              <button class="ed-ico-btn" id="edFsExit" title="Exit fullscreen (Esc)">${svg(FS_EXIT_ICON)}</button>
+            </div></div>
           <div class="ed-transport">
             <div class="ed-time"><span id="edTime">0:00.00</span><span class="ed-time-d" id="edDur">/ 0:00.00</span></div>
             <div class="ed-play">
@@ -395,6 +404,7 @@
               <div class="ed-meter" id="edMeter" title="Loudness (LUFS, short-term). The export is levelled to the target when Loudness is on."><div class="ed-meter-bar"><div class="ed-meter-fill" id="edMeterFill"></div><div class="ed-meter-tgt" id="edMeterTgt"></div></div><span id="edMeterTxt">-- LUFS</span></div>
               <input type="range" class="ed-vol" id="edVol" min="0" max="1" step="0.01" title="Preview volume (only here, not in the export)">
               <button class="ed-ico-btn" id="edPrevRender" title="Render preview: a smooth, exact render of 10 s around the playhead (or the selection)">${svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z" fill="currentColor"/>')}</button>
+              <button class="ed-ico-btn" id="edFsBtn" title="Fullscreen (F)" aria-label="Fullscreen">${svg(FS_ENTER_ICON)}</button>
               <button class="ed-ico-btn" id="edMore" title="Preview options">${svg('<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>')}</button>
             </div>
           </div>
@@ -409,7 +419,7 @@
     pv.attach($("#edCanvas"));
     pv.proxy = ui.proxy; pv.setVolume(ui.vol);
     pv.onProxy = paintProxyNote;
-    wireTop(); wireBin(); wireStage(); wireTransport(); wireSplit(); wirePanels();
+    wireTop(); wireBin(); wireStage(); wireTransport(); wireFullscreen(); wireSplit(); wirePanels();
     new ResizeObserver(fitStage).observe($("#edStage"));
     new ResizeObserver(fitTop).observe($("#edTop"));
     E.paintTools = paintTools;
@@ -423,6 +433,8 @@
     window.onEditorPreviewRendered = onPreviewRendered;
     meterLoop();
   }
+  const FS_ENTER_ICON = '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>';
+  const FS_EXIT_ICON = '<path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/>';
   function svg(d, size) { const s = size || 15; return `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`; }
 
   async function start() {
@@ -450,7 +462,7 @@
     const saved = $("#edSaved");
     if (saved && !E.native) paintSaved("unsaved");
     else if (saved && !payload.reset) { paintSaved("saving"); clearTimeout(saved._t); saved._t = setTimeout(() => paintSaved("saved"), 900); }
-    $$("#edVariant .seg-btn").forEach(b => b.classList.toggle("on", b.dataset.v === E.variant));
+    $$(".ed-variant .seg-btn").forEach(b => b.classList.toggle("on", b.dataset.v === E.variant));
     if (E.variant === "phone" && !E.hasPhone()) setVariant("main");
     $("#edEmpty").hidden = E.items().length > 0;
     if (P.id !== _lastProjId) { _lastProjId = P.id; pv.release(); E.t = Math.min(E.t, E.duration()); if (ui.binTab === "projects") renderBin(); prepareMedia(); }
@@ -472,7 +484,7 @@
     n.textContent = "Claude: " + label; n.classList.add("on");
     clearTimeout(n._t); n._t = setTimeout(() => n.classList.remove("on"), 2600);
   }
-  function updateDur() { const d = $("#edDur"); if (d) d.textContent = "/ " + E.fmtFine(E.duration()); }
+  function updateDur() { const d = $("#edDur"); if (d) d.textContent = "/ " + E.fmtFine(E.duration()); const f = $("#edFsDur"); if (f) f.textContent = E.fmtFine(E.duration()); }
   let _uiT = 0;
   function persistUi() { clearTimeout(_uiT); _uiT = setTimeout(() => E.native && E.call("EditorSetUi", JSON.stringify({ playhead: Math.round(E.t * 1000) / 1000, pps: Math.round(tl.target * 1000) / 1000, x0: Math.round(tl.x0 * 1000) / 1000, variant: E.variant })), 600); }
   let _lastT = -1;
@@ -480,6 +492,7 @@
     if (Math.abs(T - _lastT) < 1e-4) return;
     _lastT = T;
     const el = $("#edTime"); if (el) el.textContent = E.fmtFine(T);
+    if (isFs()) paintFsTime(T);
     if (!pv.playing) { renderOverlay(); persistUi(); refreshInspectorValues(); paintTools(); }
   }
 
@@ -728,7 +741,7 @@
     const st = $("#edStage"), wrap = $("#edCanvasWrap"); if (!st || !wrap || !E.P) return;
     const r = st.getBoundingClientRect(); if (r.width < 10 || r.height < 10) return;
     const { w, h } = E.canvasSize();
-    const pad = 16, s = Math.min((r.width - pad * 2) / w, (r.height - pad * 2) / h);
+    const pad = isFs() ? 0 : 16, s = Math.min((r.width - pad * 2) / w, (r.height - pad * 2) / h);
     const cw = Math.max(20, Math.floor(w * s)), ch = Math.max(20, Math.floor(h * s));
     wrap.style.width = cw + "px"; wrap.style.height = ch + "px";
     pv.resize(cw, ch);
@@ -742,7 +755,7 @@
   function renderOverlay() {
     const ov = $("#edOv"); if (!ov || !E.P) return;
     const it = selOne();
-    const show = it && E.isVisual(it) && !E.isCaption(it) && itemVisibleNow(it) && !pv.playing;
+    const show = it && E.isVisual(it) && !E.isCaption(it) && itemVisibleNow(it) && !pv.playing && !isFs();
     const crop = show && ui.crop && E.kind(it) !== "text";
     if (!show) { if (_ovSig) { ov.innerHTML = ""; _ovSig = ""; } pv.cropEdit = null; return; }
     const g = liveGeom(it);
@@ -1074,7 +1087,7 @@
       return;
     }
     E.variant = v;
-    $$("#edVariant .seg-btn").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+    $$(".ed-variant .seg-btn").forEach(b => b.classList.toggle("on", b.dataset.v === v));
     $("#edStage").classList.toggle("phone", v === "phone");
     fitStage(); pv.invalidate(); renderInspector(); persistUi(); paintTools();
   }
@@ -1098,7 +1111,7 @@
     });
     const play = $('[data-tp="play"]');
     const paint = () => { play.innerHTML = pv.playing ? svg('<rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/>') : svg('<path d="M7 5l12 7-12 7z" fill="currentColor"/>'); play.classList.toggle("on", pv.playing); };
-    E.emitStatus = () => { paint(); renderOverlay(); if (!pv.playing) { refreshInspectorValues(); persistUi(); } };
+    E.emitStatus = () => { paint(); paintFsPlay(); renderOverlay(); if (!pv.playing) { refreshInspectorValues(); persistUi(); } };
     paint();
   }
   function transport(k, shift) {
@@ -1110,6 +1123,79 @@
       case "prev": pv.pause(); pv.seek(E.snapFrame(Math.max(0, pv.now() - (shift ? 1 : f)))); tl.reveal(E.t); break;
       case "next": pv.pause(); pv.seek(E.snapFrame(pv.now() + (shift ? 1 : f))); tl.reveal(E.t); break;
     }
+  }
+  // ── fullscreen preview: the stage alone fills the screen (the window covers the monitor, MainForm.Fullscreen.cs);
+  // a small transport fades in on mouse move and hides after 2 s of stillness, with the cursor ──
+  const FS_HIDE_MS = 2000;
+  let _fsHideT = 0, _fsScrub = null;
+  function isFs() { const st = $("#edStage"); return !!st && document.fullscreenElement === st; }
+  E.isFullscreen = isFs;
+  function toggleFs(on) {
+    const st = $("#edStage"); if (!st) return Promise.resolve();
+    on = on == null ? !isFs() : !!on;
+    if (on === isFs()) return Promise.resolve();
+    if (on) { closeMenu(); return st.requestFullscreen({ navigationUI: "hide" }).catch(() => {}); }
+    return document.exitFullscreen().catch(() => {});
+  }
+  E.toggleFullscreen = toggleFs;
+  function fsShow() {
+    const st = $("#edStage"); if (!isFs()) return;
+    st.classList.add("fs-show");
+    clearTimeout(_fsHideT);
+    _fsHideT = setTimeout(fsMaybeHide, FS_HIDE_MS);
+  }
+  function fsMaybeHide() {
+    const st = $("#edStage"), bar = $("#edFsBar"); if (!st) return;
+    // stays while the pointer rests on the bar or drags the scrub bar
+    if (_fsScrub || (bar && bar.matches(":hover"))) { _fsHideT = setTimeout(fsMaybeHide, FS_HIDE_MS); return; }
+    st.classList.remove("fs-show");
+  }
+  function paintFsTime(T) {
+    const d = E.duration(), f = d > 0 ? Math.max(0, Math.min(1, T / d)) : 0;
+    const t = $("#edFsTime"), fill = $("#edFsFill"), knob = $("#edFsKnob"), sc = $("#edFsScrub");
+    if (t) t.textContent = E.fmtFine(T);
+    if (fill) fill.style.width = (f * 100) + "%";
+    if (knob) knob.style.left = (f * 100) + "%";
+    if (sc) sc.setAttribute("aria-valuenow", T.toFixed(2));
+  }
+  function paintFsPlay() {
+    const b = $("#edFsPlay"); if (!b) return;
+    b.innerHTML = pv.playing ? svg('<rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/>') : svg('<path d="M7 5l12 7-12 7z" fill="currentColor"/>');
+    b.classList.toggle("on", pv.playing);
+  }
+  function wireFullscreen() {
+    const st = $("#edStage"), bar = $("#edFsBar");
+    $("#edFsBtn").addEventListener("click", () => toggleFs(true));
+    $("#edFsExit").addEventListener("click", () => toggleFs(false));
+    $("#edFsPlay").addEventListener("click", () => pv.toggle());
+    $("#edFsVariant").addEventListener("click", (e) => { const b = e.target.closest("[data-v]"); if (b) setVariant(b.dataset.v); });
+    const vol = $("#edFsVol");
+    vol.addEventListener("input", () => { ui.vol = +vol.value; pv.setVolume(ui.vol); saveUi(); const m = $("#edVol"); if (m) m.value = ui.vol; if (SC) { SC.paintRangeFills(vol.parentNode); SC.paintRangeFills(m.parentNode); } });
+    // the scrub bar: click or drag to move the playhead (playback keeps going from the new place)
+    const sc = $("#edFsScrub");
+    const at = (e) => { const r = sc.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))) * E.duration(); };
+    sc.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault(); sc.setPointerCapture(e.pointerId);
+      _fsScrub = { id: e.pointerId };
+      pv.seek(E.snapFrame(at(e))); paintFsTime(E.t);
+    });
+    sc.addEventListener("pointermove", (e) => { if (_fsScrub && _fsScrub.id === e.pointerId) { pv.seek(E.snapFrame(at(e))); paintFsTime(E.t); } });
+    const end = (e) => { if (_fsScrub && _fsScrub.id === e.pointerId) { _fsScrub = null; tl.reveal(E.t); fsShow(); } };
+    sc.addEventListener("pointerup", end); sc.addEventListener("pointercancel", end);
+    st.addEventListener("pointermove", () => { if (isFs()) fsShow(); });
+    st.addEventListener("pointerdown", () => { if (isFs()) fsShow(); });
+    bar.addEventListener("dblclick", (e) => e.stopPropagation());
+    document.addEventListener("fullscreenchange", () => {
+      const on = isFs();
+      st.classList.toggle("fs", on);
+      pv.setFullscreen(on);
+      if (on) {
+        vol.value = ui.vol; if (SC) SC.paintRangeFills(vol.parentNode);
+        updateDur(); paintFsTime(pv.now()); paintFsPlay(); fsShow();
+      } else { clearTimeout(_fsHideT); st.classList.remove("fs-show"); _fsScrub = null; }
+      fitStage(); renderOverlay(); pv.invalidate();
+    });
   }
   function editPoints() {
     const s = new Set([0]); for (const it of E.items()) { s.add(it.start); s.add(E.end(it)); } for (const m of E.P.markers || []) s.add(m.t);
@@ -1841,7 +1927,7 @@
     const k = [[["Space"], "Play / pause"], [["J", "K", "L"], "Back 1 s · pause · play"], [["←", "→"], "One frame (Shift: 1 s)"], [["↑", "↓"], "Previous / next edit point"], [["Home", "End"], "Start / end"],
       [["S"], "Split at the playhead (also Ctrl+B)"], [["Del"], "Delete the selection"], [["Shift+Del"], "Ripple delete (close the gap)"], [["Ctrl+D"], "Duplicate"], [["Ctrl+Z", "Ctrl+Y"], "Undo / redo"], [["Ctrl+A"], "Select all"],
       [["Ctrl+←", "Ctrl+→"], "Nudge one frame (Shift: 10)"], [["V", "C"], "Select / razor tool"], [["N"], "Snapping (Alt: off while dragging)"], [["M"], "Marker at the playhead"], [["T"], "Add text"],
-      [["Shift+K"], "Keyframe the position"], [["P"], "Main / phone preview"], [["G"], "Safe area and grid"], [["Ctrl+=", "Ctrl+−"], "Zoom the timeline (also Ctrl+wheel)"], [["Shift+Z"], "Fit the project"],
+      [["Shift+K"], "Keyframe the position"], [["P"], "Main / phone preview"], [["F"], "Fullscreen preview (Esc leaves)"], [["G"], "Safe area and grid"], [["Ctrl+=", "Ctrl+−"], "Zoom the timeline (also Ctrl+wheel)"], [["Shift+Z"], "Fit the project"],
       [["Drag"], "On empty timeline space: move along the timeline (a flick glides)"], [["Space+drag"], "Move along the timeline from anywhere (also middle-drag, wheel)"],
       [["Shift+drag"], "Select items with a box (Ctrl+Shift adds)"], [["Hold"], "On the ruler or playhead: zooms in for frame-accurate placement; drag lower for finer moves"],
       [["Ctrl+drag"], "On a clip in the preview: move the picture inside its box"], [["Wheel"], "On the selected clip in the preview: zoom the picture in its box"],
@@ -1858,6 +1944,12 @@
     if (isTyping(e) || document.querySelector(".confirm-ov")) return;
     const k = e.key, ctrl = e.ctrlKey || e.metaKey, shift = e.shiftKey;
     let handled = true;
+    if ((k === "f" || k === "F") && !ctrl && !e.altKey) { if (!e.repeat) toggleFs(); e.preventDefault(); e.stopPropagation(); return; }
+    if (isFs()) {
+      // fullscreen is for watching: playback keys, P and Esc; editing keys wait until the editor is back
+      if (k === "Escape") { toggleFs(false); e.preventDefault(); e.stopPropagation(); return; }
+      if (ctrl || (shift && (k === "k" || k === "K")) || !(k === " " || "jklJKLpP".includes(k) && k.length === 1 || k === "ArrowLeft" || k === "ArrowRight" || k === "ArrowUp" || k === "ArrowDown" || k === "Home" || k === "End")) return;
+    }
     if (ctrl && (k === "z" || k === "Z")) { shift ? E.redo() : E.undo(); }
     else if (ctrl && (k === "y" || k === "Y")) E.redo();
     else if (ctrl && (k === "d" || k === "D")) { if (E.sel.size) E.apply({ op: "duplicate_items", ids: [...E.sel] }, "Duplicate"); }

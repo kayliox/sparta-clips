@@ -106,7 +106,7 @@ namespace SpartaClips
 
         private int ResizeHitTest()
         {
-            if (WindowState == FormWindowState.Maximized) return HTCLIENT;
+            if (WindowState == FormWindowState.Maximized || _pageFs) return HTCLIENT;
             var p = PointToClient(Cursor.Position);
             int w = ClientSize.Width, h = ClientSize.Height;
             bool l = p.X <= RESIZE, r = p.X >= w - RESIZE, t = p.Y <= RESIZE, b = p.Y >= h - RESIZE;
@@ -165,7 +165,7 @@ namespace SpartaClips
         {
             try
             {
-                if (WindowState == FormWindowState.Maximized) return;
+                if (WindowState == FormWindowState.Maximized || _pageFs) return;
                 int ht = dir switch
                 {
                     "l" => HTLEFT, "r" => HTRIGHT, "t" => HTTOP, "b" => HTBOTTOM,

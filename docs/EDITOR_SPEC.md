@@ -42,7 +42,10 @@ polished and precise ("truly feel like I have the control"). Render engine + pro
 10. **Photos** as items anywhere (opener / closer / overlay), with duration, fit, fades.
 11. **Preview** that plays the composition in real time (canvas compositing of `<video>` / `<img>` elements),
     scrubbing, play/pause (Space), J/K/L, frame step (←/→), and a "Render preview" fallback if real-time playback is
-    too heavy.
+    too heavy. Fullscreen (the transport bar's button or F; Esc or F leaves): only the picture, at its aspect on black,
+    covering the whole monitor; a small transport (play, scrub bar with the time, Main / Phone, volume, exit) fades in
+    on mouse move and hides with the cursor after 2 s. Playback keys work there, editing keys do not. Fullscreen plays
+    the original files instead of the proxies, swapped in on the same frame so playback never stops.
 12. **Export.** Same options as the clip page's Export dialog (format MP4 / MOV / MKV, codec H.264 / HEVC, resolution,
     FPS 24 / 30 / 60 / 120 only up to what the sources have, "match source" default) plus:
     **"Also make a phone version"**: one export produces the PC video AND a 9:16 version. For the phone version the

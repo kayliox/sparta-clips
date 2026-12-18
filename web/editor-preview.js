@@ -27,8 +27,12 @@
   }
   E.mediaUrl = mediaUrl;
   E.mediaUrlSync = (path) => urlCache.get(path) || "";
+  // fullscreen plays the original files (full resolution) when pv.fsOriginals is on; back in the editor the proxies
+  // return. The switch is seamless: the new source loads beside the old one and takes over on the same frame.
+  pv.fullscreen = false; pv.fsOriginals = true;
+  pv.setFullscreen = (on) => { pv.fullscreen = !!on; pv.dirty = true; ensureLoop(); };
   function clipSrcUrl(it) {
-    if (pv.proxy && it.src) { const p = proxyUrls.get(it.src); if (p) return p; }
+    if (pv.proxy && !(pv.fullscreen && pv.fsOriginals) && it.src) { const p = proxyUrls.get(it.src); if (p) return p; }
     if (it.clip && window.SC) return SC.clipUrl(it.clip);
     return urlCache.get(it.src) || "";
   }
@@ -57,25 +61,73 @@
   pv.videoEl = (id) => { const v = vids.get(id); return v ? v.el : null; };
   pv.usingProxy = (id) => { const v = vids.get(id); return !!(v && v.url && [...proxyUrls.values()].includes(v.url)); };
 
+  function makeVideoEl(v) {
+    const el = document.createElement("video");
+    el.crossOrigin = "anonymous"; el.preload = "auto"; el.playsInline = true; el.disablePictureInPicture = true;
+    el.addEventListener("seeked", () => { if (v.el === el) v.seeking = false; pv.dirty = true; ensureLoop(); });
+    el.addEventListener("loadeddata", () => { pv.dirty = true; ensureLoop(); });
+    el.addEventListener("error", () => { if (v.el === el) v.failed = true; else if (v.next && v.next.el === el) v.next.failed = true; pv.dirty = true; ensureLoop(); });
+    return el;
+  }
   function videoFor(it) {
     let v = vids.get(it.id);
     const want = clipSrcUrl(it);
     if (!want && it.src && !urlCache.has(it.src)) mediaUrl(it.src).then(() => { pv.dirty = true; ensureLoop(); });
     if (!v) {
-      const el = document.createElement("video");
-      el.crossOrigin = "anonymous"; el.preload = "auto"; el.playsInline = true; el.disablePictureInPicture = true;
-      el.addEventListener("seeked", () => { v.seeking = false; pv.dirty = true; ensureLoop(); });
-      el.addEventListener("loadeddata", () => { pv.dirty = true; ensureLoop(); });
-      el.addEventListener("error", () => { v.failed = true; });
-      v = { el, url: "", clip: it.clip, src: it.src, seeking: false, node: null, gain: null, failed: false };
+      v = { el: null, url: "", clip: it.clip, src: it.src, seeking: false, node: null, gain: null, failed: false, next: null, noSwap: "" };
+      v.el = makeVideoEl(v);
       vids.set(it.id, v);
     }
     if (want && v.url !== want) {
-      const t = v.el.currentTime;
-      v.url = want; v.failed = false; v.el.src = want; v.el.load();
-      if (t > 0) { try { v.el.currentTime = t; } catch {} }
-    }
+      if (v.url && !v.failed && v.el.readyState >= 2) {
+        // a picture is showing: load the new source beside it, stepNext swaps it in on the right frame
+        if ((!v.next || v.next.url !== want) && v.noSwap !== want) {
+          dropNext(v);
+          const el = makeVideoEl(v); el.muted = true; el.src = want; el.load();
+          v.next = { el, url: want, seekTo: null, lead: 0.6, failed: false };
+        }
+      } else {
+        dropNext(v);
+        const t = v.el.currentTime;
+        v.url = want; v.failed = false; v.el.src = want; v.el.load();
+        if (t > 0) { try { v.el.currentTime = t; } catch {} }
+      }
+    } else if (v.next) dropNext(v);   // switched back before the new source took over
     return v;
+  }
+  function dropNext(v) {
+    if (!v.next) return;
+    try { v.next.el.removeAttribute("src"); v.next.el.load(); } catch {}
+    v.next = null;
+  }
+  /** Brings a waiting source (v.next) to the playhead and swaps it in: while playing it waits, paused and decoded a
+   *  little ahead, until the clock reaches that frame, so the picture never stops. */
+  function stepNext(v, want, rate, running) {
+    const n = v.next, half = 0.5 / E.fps();
+    if (n.failed) { v.noSwap = n.url; dropNext(v); return; }   // the new source does not play here: keep the old one
+    if (n.el.readyState < 1) return;
+    if (!running) {
+      if (n.seekTo == null || Math.abs(n.seekTo - want) > half) { n.seekTo = want; n.el.currentTime = want; return; }
+      if (!n.el.seeking && n.el.readyState >= 2) swapNext(v, false, rate);
+      return;
+    }
+    if (n.seekTo == null || want > n.seekTo + half) {   // not aimed yet, or the seek came too late: aim further ahead
+      if (n.seekTo != null) n.lead = Math.min(4, n.lead * 1.6);
+      n.seekTo = want + n.lead * Math.max(1, rate); n.el.currentTime = n.seekTo; return;
+    }
+    if (!n.el.seeking && n.el.readyState >= 2 && want >= n.seekTo - half) swapNext(v, true, rate);
+  }
+  function swapNext(v, play, rate) {
+    const old = v.el, n = v.next; v.next = null;
+    if (v.node) { try { v.node.disconnect(); } catch {} }
+    if (v.gain) { try { v.gain.disconnect(); } catch {} }
+    v.node = null; v.gain = null;
+    n.el.muted = false;
+    v.el = n.el; v.url = n.url; v.seeking = false; v.failed = false;
+    if (play) { try { n.el.playbackRate = rate; } catch {} n.el.play().catch(() => {}); }
+    try { old.pause(); old.removeAttribute("src"); old.load(); } catch {}
+    pv.swaps = (pv.swaps || 0) + 1;
+    pv.dirty = true;
   }
   function imgFor(url) {
     if (!url) return null;
@@ -365,6 +417,7 @@
       const active = T >= it.start;
       const want = active ? E.srcTime(it, T) : (+it.in || 0);
       const rate = active ? E.speedAt(it, T - it.start) : 1;
+      if (v.next) stepNext(v, want, rate, playing && active);
       const el = v.el;
       if (playing && active) {
         if (Math.abs(el.playbackRate - rate) > 0.001 && rate >= 0.0625 && rate <= 16) { try { el.playbackRate = rate; } catch {} }
@@ -381,7 +434,7 @@
       if (keep.has(id)) continue;
       if (!v.el.paused) v.el.pause();
       if (v.gain) v.gain.gain.value = 0;
-      if (!E.item(id)) { try { v.el.removeAttribute("src"); v.el.load(); } catch {} if (v.node) try { v.node.disconnect(); } catch {} vids.delete(id); }
+      if (!E.item(id)) { dropNext(v); try { v.el.removeAttribute("src"); v.el.load(); } catch {} if (v.node) try { v.node.disconnect(); } catch {} vids.delete(id); }
     }
   }
 
@@ -628,7 +681,7 @@
   };
   pv.release = () => {
     pv.pause();
-    for (const v of vids.values()) { try { v.el.removeAttribute("src"); v.el.load(); } catch {} if (v.node) try { v.node.disconnect(); } catch {} }
+    for (const v of vids.values()) { dropNext(v); try { v.el.removeAttribute("src"); v.el.load(); } catch {} if (v.node) try { v.node.disconnect(); } catch {} }
     vids.clear();
   };
 

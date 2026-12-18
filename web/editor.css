@@ -172,6 +172,26 @@ body.ed-resizing-col .ed-root,body.ed-resizing-row .ed-root{user-select:none}
   background:rgba(14,14,18,.78);border:1px solid var(--line-2);font-size:var(--text-2xs);font-weight:600;line-height:1.25;color:var(--text-2);white-space:nowrap;opacity:0;transform:translateY(4px);
   transition:opacity .25s,transform .25s;pointer-events:none;z-index:3}
 .ed-proxy-note.on{opacity:1;transform:none;pointer-events:auto}
+/* fullscreen preview: only the picture on black; the transport fades in on mouse move (editor.js wireFullscreen) */
+.ed-fs-bar{display:none}
+.ed-stage.fs{background:#000;cursor:none}
+.ed-stage.fs.fs-show{cursor:default}
+.ed-stage.fs .ed-canvas-wrap{box-shadow:none}
+.ed-stage.fs .ed-ov,.ed-stage.fs .ed-empty,.ed-stage.fs .ed-api-note{display:none}
+.ed-stage.fs .ed-canvas-wrap.grid::before,.ed-stage.fs .ed-canvas-wrap.grid::after{display:none}
+.ed-stage.fs .ed-fs-bar{position:absolute;left:50%;bottom:28px;transform:translate(-50%,10px);width:min(920px,calc(100% - 48px));box-sizing:border-box;display:flex;align-items:center;gap:.6rem;
+  height:54px;padding:0 .75rem 0 .5rem;border-radius:var(--r-pill);background:rgba(14,14,18,.84);border:1px solid var(--line-2);box-shadow:0 12px 40px -12px rgba(0,0,0,.9);
+  backdrop-filter:blur(10px);opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;z-index:4}
+.ed-stage.fs.fs-show .ed-fs-bar{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+.ed-fs-bar>*{flex:none}
+.ed-fs-time{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:var(--text-sm);line-height:1.25;white-space:nowrap;min-width:max-content}
+.ed-fs-dur{color:var(--text-3)}
+.ed-fs-scrub{flex:1 1 auto;min-width:80px;position:relative;height:28px;display:flex;align-items:center;cursor:pointer;touch-action:none}
+.ed-fs-track{position:relative;width:100%;height:5px;border-radius:3px;background:rgba(255,255,255,.16);overflow:hidden}
+.ed-fs-fill{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--grad-primary)}
+.ed-fs-knob{position:absolute;top:50%;left:0;width:13px;height:13px;border-radius:50%;background:#fff;transform:translate(-50%,-50%);box-shadow:0 1px 4px rgba(0,0,0,.6);pointer-events:none}
+.ed-fs-scrub:hover .ed-fs-track{height:7px}
+.ed-fs-bar .ed-vol{display:block}
 .ed-spin{width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:1.6px solid rgba(255,255,255,.2);border-top-color:var(--accent);animation:edspin .8s linear infinite;flex:none}
 
 /* ── transport ── */

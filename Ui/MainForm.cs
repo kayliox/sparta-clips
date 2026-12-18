@@ -99,6 +99,7 @@ namespace SpartaClips
                 // (a JS→WM_NCLBUTTONDOWN fallback in app.js covers those). See Ui/MainForm.Chrome.cs.
                 try { _webView.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = true; } catch { }
 
+                try { InitPageFullscreen(_webView.CoreWebView2); } catch { }   // the editor preview's fullscreen (MainForm.Fullscreen.cs)
                 _bridge = new BridgeApi(_webView.CoreWebView2, this);
                 _webView.CoreWebView2.AddHostObjectToScript("clipsBridge", _bridge);
 

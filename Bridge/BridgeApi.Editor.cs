@@ -240,6 +240,20 @@ namespace SpartaClips
             if ((bool?)o["saved"] == true) EditorCaptionsGen.EnabledOverride = null;
             var r = SpeechInfo(); r["toolDir"] = EditorTranscriber.ToolDir; r["savedSetting"] = AppConfig.AutoCaptions(); return r.ToString(Formatting.None);
         }
+        /// <summary>Tests only: the window's bounds, state, fullscreen flag and monitor; with {state, x, y, w, h} it
+        /// first puts the window there (state "Normal", "Maximized" or "Minimized"; Bounds are the normal bounds).</summary>
+        public string EditorTestWindow(string json)
+        {
+            var o = JObject.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json);
+            if (o["state"] != null)
+            {
+                _form.WindowState = System.Windows.Forms.FormWindowState.Normal;
+                if (o["w"] != null) _form.Bounds = new System.Drawing.Rectangle((int)o["x"]!, (int)o["y"]!, (int)o["w"]!, (int)o["h"]!);
+                if ((string?)o["state"] == "Maximized") _form.WindowState = System.Windows.Forms.FormWindowState.Maximized;
+                else if ((string?)o["state"] == "Minimized") _form.WindowState = System.Windows.Forms.FormWindowState.Minimized;
+            }
+            return _form.WindowInfoJson();
+        }
 #endif
 
         // ── editing proxies (smooth scrubbing of big clips; exports always use the originals) ──
