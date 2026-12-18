@@ -135,17 +135,51 @@
   // ---------- Toasts ----------
   const toastWrap = $("#toastWrap");
   let _lastToastAt = 0, _toastBurst = 0;
+  // Toast kind from its wording (callers pass only title + message): error > busy ("…") > warn > ok > info.
+  function toastKind(title, msg) {
+    const t = title || "", all = t + " " + (msg || "");
+    if (/error|fail|unable|denied|couldn'?t|can'?t|not available|unavailable|no .* found/i.test(all)) return "error";
+    if (/(…|\.\.\.)\s*$/.test(t)) return "busy";
+    if (/almost full|paused|stopped|is long|software|switched to the cpu|nothing to/i.test(t)) return "warn";
+    if (/renamed|deleted|removed|saved|ready|finished|exported|copied|restored|added|marked|imported|updated|queued|\bset\b|reset|cleared|\bon\b|^split$|^undo$|^redo$/i.test(t)) return "ok";
+    return "info";
+  }
+  const TOAST_ICO = {
+    ok: '<path d="M6 12.5l4 4 8-9"/>',
+    error: '<path d="M12 7v6.5"/><circle cx="12" cy="17" r=".6" fill="currentColor"/>',
+    warn: '<path d="M12 7v6.5"/><circle cx="12" cy="17" r=".6" fill="currentColor"/>',
+    info: '<path d="M12 11v6"/><circle cx="12" cy="7.6" r=".6" fill="currentColor"/>',
+  };
   function showToast(title, msg, type) {
-    if (!type && /error|fail|unable|denied|couldn'?t|can'?t|not available|no .* found/i.test((title || "") + " " + (msg || ""))) type = "error";
+    const kind = type === "error" ? "error" : (["ok", "warn", "info", "busy"].includes(type) ? type : toastKind(title, msg));
+    const dur = kind === "error" ? 5200 : kind === "warn" ? 4200 : 3200;
     const el = document.createElement("div");
-    el.className = "toast" + (type === "error" ? " error" : "");
-    el.innerHTML = `<strong>${esc(title)}</strong>${msg ? `<span>${esc(msg)}</span>` : ""}`;
+    el.className = "toast k-" + kind + (kind === "error" ? " error" : "");
+    el.setAttribute("role", kind === "error" ? "alert" : "status");
+    el.style.setProperty("--toast-dur", dur + "ms");
+    const ico = kind === "busy" ? '<span class="toast-spin"></span>'
+      : `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${TOAST_ICO[kind]}</svg>`;
+    el.innerHTML = `<div class="toast-ico">${ico}</div><div class="toast-txt"><strong>${esc(title)}</strong>${msg ? `<span>${esc(msg)}</span>` : ""}</div>`
+      + `<button class="toast-x" aria-label="Dismiss" title="Dismiss"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`
+      + `<div class="toast-bar"></div>`;
     const now = performance.now();
     _toastBurst = (now - (_lastToastAt || 0) < 90) ? Math.min(_toastBurst + 1, 4) : 0;
     _lastToastAt = now;
     if (_toastBurst) el.style.animationDelay = (_toastBurst * 70) + "ms";
-    if (toastWrap) toastWrap.appendChild(el);
-    setTimeout(() => { el.classList.add("fade"); setTimeout(() => el.remove(), 260); }, type === "error" ? 5200 : 3200);
+    // Close after `dur`; hovering holds it (the time-left bar pauses too), the × closes it at once.
+    let left = dur, startAt = now, timer = 0, gone = false;
+    const close = () => { if (gone) return; gone = true; clearTimeout(timer); el.classList.add("fade"); setTimeout(() => el.remove(), 260); };
+    const run = () => { startAt = performance.now(); timer = setTimeout(close, left); };
+    el.addEventListener("mouseenter", () => { if (gone) return; clearTimeout(timer); left = Math.max(400, left - (performance.now() - startAt)); el.classList.add("hold"); });
+    el.addEventListener("mouseleave", () => { if (gone) return; el.classList.remove("hold"); run(); });
+    el.querySelector(".toast-x").addEventListener("click", close);
+    el._close = close;
+    if (toastWrap) {
+      toastWrap.appendChild(el);
+      const live = [...toastWrap.querySelectorAll(".toast:not(.fade)")];   // at most 4 on screen: the oldest go first
+      live.slice(0, Math.max(0, live.length - 4)).forEach(t => t._close ? t._close() : t.remove());
+    }
+    run();
   }
   window.showNativeToast = (title, msg) => showToast(title, msg);
 
