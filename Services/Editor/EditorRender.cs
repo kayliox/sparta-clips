@@ -57,7 +57,8 @@ namespace SpartaClips
         private static readonly HashSet<string> TransitionTypes = new HashSet<string>(StringComparer.Ordinal)
         {
             "fade", "fadeblack", "fadewhite", "wipeleft", "wiperight", "wipeup", "wipedown",
-            "slideleft", "slideright", "slideup", "slidedown", "circleopen", "circleclose", "dissolve", "zoomin"
+            "slideleft", "slideright", "slideup", "slidedown", "circleopen", "circleclose", "dissolve", "zoomin",
+            "flash", "glitch", "whippan"
         };
 
         // ───────────────────────────── public API ─────────────────────────────
@@ -296,6 +297,16 @@ namespace SpartaClips
             public Anim? Anim;
             public DuckDef? Duck;
             public string? DuckExpr;
+            // effects pack (EditorEffects): item animation, camera effects, colour, freeze frame, picture sequence, region
+            public JObject? AnimJ;
+            public JArray? Fx;
+            public EditorEffects.ColorFx? Color;
+            public bool Hold;                                  // video: shows its "in" frame for the whole item
+            public List<(double t, string src)>? Seq;          // image: the picture changes at these item-local times
+            public string RegionMode = "";                     // region: blur | pixelate (what lies below it)
+            public double RegionAmount;
+            public double Cut;                                 // item-local seconds cut off at the front (range renders)
+            public double FullDur;                             // the item's length before that cut
         }
 
         private sealed class TransDef
@@ -303,6 +314,7 @@ namespace SpartaClips
             public ItemDef? A;
             public ItemDef B = null!;
             public long Start, Frames;
+            public long Skip;   // frames of the transition before the render range (a range render that starts inside it)
             public string Type = "fade";
         }
 
@@ -323,6 +335,7 @@ namespace SpartaClips
             public readonly List<string> Chains = new List<string>();
             public int Label;
             public bool HwDecode;   // decode video sources on the GPU (-hwaccel)
+            public List<string>? Temps;   // temp files of this render (picture-sequence lists), deleted afterwards
             public string L(string p) => "[" + p + (Label++).ToString(Inv) + "]";
             public double Sec(long frames) => (double)frames * FpsDen / FpsNum;
             public string Rate => FpsDen == 1 ? FpsNum.ToString(Inv) : FpsNum.ToString(Inv) + "/" + FpsDen.ToString(Inv);
@@ -355,7 +368,7 @@ namespace SpartaClips
                                         List<string> temps, string? finalOutPath, CancellationToken ct, bool hwDecode)
         {
             JObject root = JObject.Parse(projectJson);
-            var c = new Ctx { HwDecode = hwDecode };
+            var c = new Ctx { HwDecode = hwDecode, Temps = temps };
             var m = new Model { C = c };
             m.Version = (int)Num(root["version"], 1);
 
@@ -445,7 +458,7 @@ namespace SpartaClips
             // probe + geometry
             foreach (var it in items)
             {
-                if (it.Kind == "audio") continue;
+                if (it.Kind == "audio" || it.Kind == "region") continue;
                 bool needed = !it.Track.Hidden || (it.Kind == "video" && !it.Track.Muted);   // hidden track: only its sound matters
                 if (!needed) continue;
                 if (!File.Exists(it.Src)) throw new FileNotFoundException("source not found: " + it.Src);
@@ -477,6 +490,8 @@ namespace SpartaClips
 
             // transitions (entering items)
             var transitions = m.Transitions;
+            // where an item really starts: before the range (negative) when a range render cut its front off
+            long VSf(ItemDef i) => i.Sf - (long)Math.Round(i.Cut * c.FpsNum / c.FpsDen);
             foreach (var b in visuals)
             {
                 if (b.TransType == null || b.TransDur <= 0) continue;
@@ -484,18 +499,19 @@ namespace SpartaClips
                 // the outgoing item: same track, started earlier, and ENDS inside the transition (a.end ≈ b.start + dur;
                 // 2 frames of slack for rounding). An item that keeps running under B is not replaced by B.
                 ItemDef? a = null;
-                long target = b.Sf + want, slack = 2;
+                long bs = VSf(b), target = bs + want, slack = 2;
                 foreach (var cand in visuals)
                 {
                     if (cand == b || cand.Track != b.Track) continue;
-                    if (cand.Sf >= b.Sf || cand.Ef <= b.Sf || cand.Ef > target + slack) continue;
+                    if (VSf(cand) >= bs || cand.Ef <= bs || cand.Ef > target + slack) continue;
                     long dist = Math.Abs(cand.Ef - target), best = a == null ? long.MaxValue : Math.Abs(a.Ef - target);
                     if (a == null || dist < best || (dist == best && Z(cand) > Z(a))) a = cand;
                 }
-                long d = Math.Min(want, b.N);
-                if (a != null) d = Math.Min(d, a.Ef - b.Sf);
-                if (d < 1) continue;
-                transitions.Add(new TransDef { A = a, B = b, Start = b.Sf, Frames = d, Type = b.TransType });
+                long skip = b.Sf - bs;   // a range render that starts inside the transition: its first frames are gone
+                long d = Math.Min(want, b.N + skip);
+                if (a != null) d = Math.Min(d, a.Ef - bs);
+                if (d - skip < 1) continue;
+                transitions.Add(new TransDef { A = a, B = b, Start = b.Sf, Frames = d - skip, Skip = skip, Type = b.TransType });
             }
 
             // draw ops in z-order: (track, start, list index); a transition sits at its incoming item's place; a
@@ -534,6 +550,12 @@ namespace SpartaClips
                         cur = next;
                     }));
                 }
+            }
+            // blur / pixelate regions: what lies below them (earlier tracks, earlier items on the same track)
+            foreach (var it in items.Where(i => i.Kind == "region" && i.Track.IsVideo && !i.Track.Hidden))
+            {
+                var item = it;
+                ops.Add((it.Track.Index, it.Sf, it.ListIndex, 1, () => { cur = RegionOp(c, item, cur); }));
             }
             foreach (var ctr in m.CaptionTracks)
             {
@@ -640,16 +662,23 @@ namespace SpartaClips
             if (track.IsCaptions) { Log?.Invoke($"[editor] {id}: item on a captions track, skipped (captions live in the track)"); return null; }
             if (Bool(jo["hidden"], false)) return null;   // hidden item: no picture, no sound
             string kind = (Str(jo["type"]) ?? "video").ToLowerInvariant();
-            if (kind != "video" && kind != "image" && kind != "audio") { Log?.Invoke($"[editor] {id}: unknown type '{kind}', skipped"); return null; }
+            if (kind != "video" && kind != "image" && kind != "audio" && kind != "region") { Log?.Invoke($"[editor] {id}: unknown type '{kind}', skipped"); return null; }
             if ((kind == "audio") == track.IsVideo) { Log?.Invoke($"[editor] {id}: {kind} item on a {(track.IsVideo ? "video" : "audio")} track, skipped"); return null; }
             string src = Str(jo["src"]) ?? "";
-            if (src.Length == 0) { Log?.Invoke($"[editor] {id}: no src, skipped"); return null; }
+            List<(double t, string src)>? seq = null;
+            if (kind == "image" && jo["seq"] is JArray sq)
+            {
+                seq = sq.OfType<JObject>().Select(o => (t: Num(o["t"], 0), src: Str(o["src"]) ?? "")).Where(e => e.src.Length > 0).OrderBy(e => e.t).ToList();
+                if (seq.Count == 0) seq = null; else if (src.Length == 0) src = seq[0].src;
+            }
+            if (src.Length == 0 && kind != "region") { Log?.Invoke($"[editor] {id}: no src, skipped"); return null; }
 
             double start = Num(jo["start"], 0), dur = Num(jo["dur"], 0), inP = kind == "image" ? 0 : Math.Max(0, Num(jo["in"], 0));
             // timeline time cut off at the front consumes source at the item's speed
             double speed0 = kind == "video" && jo["ramp"] is not JArray ? Math.Clamp(Num(jo["speed"], 1), MinSpeed, MaxSpeed) : 1;
             double cut = 0;   // item-local seconds cut off at the front (a range render starting inside the item)
-            if (start < 0) { cut = -start; dur += start; if (kind != "image") inP -= start * speed0; start = 0; }
+            double fullDur = dur;
+            if (start < 0) { cut = -start; dur += start; if (kind != "image" && !Bool(jo["hold"], false)) inP -= start * speed0; start = 0; }
             if (dur <= 0) return null;
             long sf = (long)Math.Round(start * c.FpsNum / c.FpsDen), ef = (long)Math.Round((start + dur) * c.FpsNum / c.FpsDen);
             if (ef <= sf) return null;
@@ -666,6 +695,21 @@ namespace SpartaClips
                 Blur = kind == "audio" ? 0 : Math.Clamp(Num(jo["blur"], 0), 0, 500),
             };
             if (it.Fit != "contain" && it.Fit != "cover" && it.Fit != "fill") it.Fit = "contain";
+            it.Cut = cut; it.FullDur = fullDur;
+            if (kind != "audio")
+            {
+                it.AnimJ = jo["anim"] as JObject;
+                it.Fx = jo["fx"] as JArray;
+                it.Color = kind == "region" ? null : EditorEffects.ParseColor(jo["color"]);
+            }
+            if (kind == "video" && Bool(jo["hold"], false)) { it.Hold = true; it.Game.On = false; it.Mic.On = false; it.Chat.On = false; }
+            if (seq != null) it.Seq = seq.Select(e => (e.t - cut, e.src)).ToList();
+            if (kind == "region")
+            {
+                var rg = jo["region"] as JObject;
+                it.RegionMode = (Str(rg?["mode"]) ?? "blur").ToLowerInvariant() == "pixelate" ? "pixelate" : "blur";
+                it.RegionAmount = Math.Clamp(Num(rg?["amount"], it.RegionMode == "pixelate" ? 24 : 18), 1, 200);
+            }
             if (jo["trans"] is JObject tr)
             {
                 string tt = (Str(tr["type"]) ?? "").ToLowerInvariant();
@@ -680,7 +724,7 @@ namespace SpartaClips
                 it.Chat = ParseSound(au["chat"], false);
             }
             // v2: speed, ramp, interpolation (video only), keyframes (visual items), ducking (audio items)
-            if (kind == "video")
+            if (kind == "video" && !it.Hold)
             {
                 it.Map.Speed = Math.Clamp(Num(jo["speed"], 1), MinSpeed, MaxSpeed);
                 var ramp = ParseKeys(jo["ramp"], new[] { "v" }, new[] { 1.0 });
@@ -798,26 +842,53 @@ namespace SpartaClips
             bool anim = it.Anim != null;
             bool fullFrame = g.SrcX == 0 && g.SrcY == 0 && g.SrcW == pr.Width && g.SrcH == pr.Height;
             string crop = fullFrame ? "" : $"crop={g.SrcW}:{g.SrcH}:{g.SrcX}:{g.SrcY}";
-            if (it.Kind == "image")
+            // colour: on the picture at its final size (AnimTail calls it at the right point of a moving picture)
+            void Colour(int w, int h, RectD rel) { if (it.Color != null) { ColorStage(c, it, f, ref head, w, h, rel); f.Add("format=yuva420p"); } }
+            if (it.Kind == "image" || it.Hold)
             {
-                int k = c.AddInput("-an -sn -dn", it.Src);
+                // a still picture (photo, text, shape, a clip's frozen frame) or a picture sequence (seq)
+                int k;
+                if (it.Seq != null) k = SeqInput(c, it, localStart, n);
+                else if (it.Hold)
+                {
+                    double ss = Math.Max(0, it.In);
+                    if (pr.Duration > 0 && ss > pr.Duration - 0.05) ss = Math.Max(0, pr.Duration - 0.05);
+                    k = c.AddInput($"-an -sn -dn -ss {F(ss)}", it.Src);
+                }
+                else k = c.AddInput("-an -sn -dn", it.Src);
                 head = $"[{k}:v]";
+                if (it.Hold) f.Add("trim=end_frame=1");
                 if (!anim)
                 {
+                    if (it.Hold) f.Add($"scale={pr.Width}:{pr.Height}");
                     if (crop.Length > 0) f.Add(crop);
                     f.Add($"scale={g.DstW}:{g.DstH}:flags=bicubic");
                     f.Add("format=yuva420p");
                     f.Add("setsar=1");
+                    if (it.Seq == null) Colour(g.DstW, g.DstH, PictureRel(it, c));   // once, before the loop
                 }
-                f.Add("loop=loop=-1:size=1:start=0");
-                f.Add($"settb={c.FpsDen}/{c.FpsNum}");
-                f.Add("setpts=N");
-                f.Add($"trim=end_frame={n}");
-                f.Add($"fps={c.Rate}");
+                if (it.Seq != null)
+                {
+                    f.Add($"fps={c.Rate}:start_time=0");
+                    f.Add($"tpad=stop_mode=clone:stop={n}");
+                    f.Add($"trim=end_frame={n}");
+                    f.Add($"settb={c.FpsDen}/{c.FpsNum}");
+                    f.Add("setpts=N");
+                    if (!anim) Colour(g.DstW, g.DstH, PictureRel(it, c));
+                }
+                else
+                {
+                    f.Add("loop=loop=-1:size=1:start=0");
+                    f.Add($"settb={c.FpsDen}/{c.FpsNum}");
+                    f.Add("setpts=N");
+                    f.Add($"trim=end_frame={n}");
+                    f.Add($"fps={c.Rate}");
+                }
                 if (anim)
                 {
+                    if (it.Hold) f.Add($"scale={pr.Width}:{pr.Height}");
                     if (crop.Length > 0) f.Add(crop);
-                    AnimTail(f, it, localStart, n);
+                    AnimTail(f, it, localStart, n, Colour);
                 }
             }
             else
@@ -843,7 +914,7 @@ namespace SpartaClips
                     f.Add($"scale={pr.Width}:{pr.Height}");
                     if (crop.Length > 0) f.Add(crop);
                     if (interp != null) { f.Add(interp); f.AddRange(frameExact); }
-                    AnimTail(f, it, localStart, n);
+                    AnimTail(f, it, localStart, n, Colour);
                 }
                 else
                 {
@@ -852,10 +923,12 @@ namespace SpartaClips
                     if (interp != null) { f.Add(interp); f.AddRange(frameExact); }   // interpolate the small picture
                     f.Add("format=yuva420p");
                     f.Add("setsar=1");
+                    Colour(g.DstW, g.DstH, PictureRel(it, c));
                 }
             }
             // background blur (the phone "blur" fill): strength in pixels of a 1080 px tall canvas, like the preview
             if (it.Blur > 0) f.Add($"gblur=sigma={F(Math.Min(300, it.Blur * c.H / 1080.0))}:steps=2");
+            head = FlashStage(c, it, head, f, localStart, n);
             long abs = it.Sf + localStart;
             string lbl;
             if (it.Anim?.Op != null)
@@ -931,10 +1004,22 @@ namespace SpartaClips
                 lb = b1;
             }
             string fa = c.L("y"), fb = c.L("y"), outL = c.L("t");
-            c.Chains.Add($"{la}format=yuva420p{fa}");
-            c.Chains.Add($"{lb}format=yuva420p{fb}");
-            c.Chains.Add($"{fa}{fb}xfade=transition={t.Type}:duration={F(c.Sec(t.Frames))}:offset=0," +
-                         $"format=yuva420p,trim=end_frame={t.Frames},setpts=PTS-STARTPTS+{t.Start}{outL}");
+            // a range render that starts inside the transition: the pieces get the frames before the range in front
+            // (copies of their first frame), so the transition runs at its real progress; they are cut off after
+            string pad = t.Skip > 0 ? $",tpad=start={t.Skip}:start_mode=clone" : "";
+            long total = t.Skip + t.Frames;
+            c.Chains.Add($"{la}format=yuva420p{pad}{fa}");
+            c.Chains.Add($"{lb}format=yuva420p{pad}{fb}");
+            string cut = (t.Skip > 0 ? $"trim=start_frame={t.Skip}:end_frame={total}" : $"trim=end_frame={total}") + $",setpts=PTS-STARTPTS+{t.Start}";
+            if (t.Type is "whippan" or "flash" or "glitch")
+            {
+                // the effects pack's own transitions (EditorRender.Effects.cs)
+                string tl = t.Type == "whippan" ? WhipPan(c, fa, fb, rw, rh, total)
+                          : t.Type == "flash" ? FlashTrans(c, fa, fb, rw, rh, total) : GlitchTrans(c, fa, fb, rw, rh, total);
+                c.Chains.Add($"{tl}format=yuva420p,{cut}{outL}");
+                return outL;
+            }
+            c.Chains.Add($"{fa}{fb}xfade=transition={t.Type}:duration={F(c.Sec(total))}:offset=0,format=yuva420p,{cut}{outL}");
             return outL;
         }
 

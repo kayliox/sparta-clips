@@ -185,12 +185,17 @@ namespace SpartaClips
             public RectD[] P = Array.Empty<RectD>();      // picture rect on the canvas per item frame (Layer mode)
             public double[]? Op;                           // opacity per item frame when animated
             public int Ux, Uy, Uw, Uh;                     // fixed source window read by the first pass (even)
+            public RectD P0;                               // picture rect of the first frame (Crop mode: every frame)
             public bool RStatic;
         }
 
         private static bool HasMotion(ItemDef it) =>
             (it.KfCrop != null && !KeysConstant(it.KfCrop)) || (it.KfBox != null && !KeysConstant(it.KfBox)) ||
-            (it.KfOpacity != null && !KeysConstant(it.KfOpacity));
+            (it.KfOpacity != null && !KeysConstant(it.KfOpacity)) || EditorEffects.AnimMoves(it.AnimJ) || EditorEffects.CameraMoves(it.Fx);
+
+        /// <summary>Animation state at item-local render time t (the cut-off front counts, so a range render matches).</summary>
+        private static EditorEffects.AnimState AnimAt(ItemDef it, double t) =>
+            it.AnimJ == null ? EditorEffects.AnimState.Rest : EditorEffects.Anim(it.AnimJ, t + it.Cut, it.FullDur);
 
         /// <summary>Picture rect (canvas px, unclipped) and source rect (source px) of an item at local time t,
         /// following the same crop / box / fit rules as <see cref="Geometry"/>. False = nothing to draw.</summary>
@@ -200,6 +205,12 @@ namespace SpartaClips
             double sw = pr.Width, sh = pr.Height;
             RectD crop = it.KfCrop != null ? ToRect(EvalKeys(it.KfCrop, t)) : it.Crop;
             RectD box = it.KfBox != null ? ToRect(EvalKeys(it.KfBox, t)) : it.Box;
+            if (it.AnimJ != null)
+            {
+                var st = AnimAt(it, t);
+                if (st.Moves) { var (ax, ay, aw, ah) = EditorEffects.AnimBox(box.X, box.Y, box.W, box.H, st); box = new RectD(ax, ay, aw, ah); }
+            }
+            if (it.Fx != null) { var (qx, qy, qw, qh) = EditorEffects.CameraCrop(it.Fx, t + it.Cut, crop.X, crop.Y, crop.W, crop.H); crop = new RectD(qx, qy, qw, qh); }
             p = default; r = default;
             double cx0 = Math.Clamp(crop.X, 0, 1) * sw, cy0 = Math.Clamp(crop.Y, 0, 1) * sh;
             double cx1 = Math.Clamp(crop.X + crop.W, 0, 1) * sw, cy1 = Math.Clamp(crop.Y + crop.H, 0, 1) * sh;
@@ -233,13 +244,19 @@ namespace SpartaClips
             if (pr.Width < 2 || pr.Height < 2) return null;
             long n = Math.Max(1, it.N);
             var P = new RectD[n]; var R = new RectD[n]; var ok = new bool[n];
-            double[]? op = it.KfOpacity != null && !KeysConstant(it.KfOpacity) ? new double[n] : null;
+            bool animAlpha = EditorEffects.AnimMoves(it.AnimJ);
+            double[]? op = (it.KfOpacity != null && !KeysConstant(it.KfOpacity)) || animAlpha ? new double[n] : null;
             for (long k = 0; k < n; k++)
             {
                 double t = c.Sec(k);
                 ok[k] = Place(it, c, t, out P[k], out R[k]);
-                if (op != null) op[k] = Math.Clamp(EvalKeys(it.KfOpacity!, t)[0], 0, 1);
+                if (op != null)
+                {
+                    double b = it.KfOpacity != null ? EvalKeys(it.KfOpacity, t)[0] : it.Opacity;
+                    op[k] = Math.Clamp(b * (animAlpha ? AnimAt(it, t).Alpha : 1), 0, 1);
+                }
             }
+            if (op != null && animAlpha && it.KfOpacity == null && op.All(v => Math.Abs(v - op[0]) < 1e-9)) op = null;
             if (!ok.Any(b => b)) return null;
             // frames with an empty box: reuse the nearest drawable placement at zero opacity
             if (ok.Any(b => !b))
@@ -257,7 +274,7 @@ namespace SpartaClips
                 if (it.KfBox != null) it.Box = ToRect(EvalKeys(it.KfBox, 0));
                 return Geometry(it, c);
             }
-            var a = new Anim { Op = op, RStatic = rStatic };
+            var a = new Anim { Op = op, RStatic = rStatic, P0 = P[0] };
             Geo g;
             if (pStatic)
             {
@@ -308,7 +325,7 @@ namespace SpartaClips
 
         /// <summary>Filters after the frame-exact head of an animated piece (input: the source window U at source
         /// resolution, n frames numbered from 0): ends as a yuva420p picture of the item's Geo size.</summary>
-        private static void AnimTail(List<string> f, ItemDef it, long localStart, long n)
+        private static void AnimTail(List<string> f, ItemDef it, long localStart, long n, Action<int, int, RectD>? colour = null)
         {
             var a = it.Anim!; var g = it.Geo!;
             string Coord(Func<long, double> val)
@@ -331,6 +348,7 @@ namespace SpartaClips
                 f.Add($"scale={g.DstW}:{g.DstH}:flags=bicubic");
                 f.Add("format=yuva420p");
                 f.Add("setsar=1");
+                colour?.Invoke(g.DstW, g.DstH, new RectD(a.P0.X - g.DstX, a.P0.Y - g.DstY, a.P0.W, a.P0.H));
                 return;
             }
             // layer mode: the picture, stretched to the layer, is mapped into its per-frame rectangle (pass 2);
@@ -345,6 +363,7 @@ namespace SpartaClips
             string y0 = Coord(k => Oy(k) - 2 * Ay(k)), y1 = Coord(k => Oy(k) + (lh + 2) * Ay(k));
             f.Add($"scale={lw}:{lh}:flags=bicubic");
             f.Add("format=yuva420p");
+            colour?.Invoke(lw, lh, new RectD(0, 0, lw, lh));   // here the frame is the whole picture, stretched
             f.Add($"pad={lw + 4}:{lh + 4}:2:2:color=black@0");
             f.Add($"perspective=x0='{x0}':y0='{y0}':x1='{x1}':y1='{y0}':x2='{x0}':y2='{y1}':x3='{x1}':y3='{y1}':sense=destination:interpolation=cubic:eval=frame");
             f.Add($"crop={lw}:{lh}:2:2");

@@ -111,20 +111,26 @@ namespace SpartaClips
                     }
                     else SetVariant(it, "phone", "fit", "cover");
                 }
-                if (type != "text") { items.Add(it); continue; }
+                if (type != "text" && type != "shape") { items.Add(it); continue; }
 
-                // text: one transparent picture per output canvas (the font size follows the canvas SHORT side, so a
-                // 9:16 phone frame gets readable text); each copy is hidden in the other outputs
+                // text and shapes: one transparent picture per output canvas (the font size follows the canvas SHORT
+                // side, so a 9:16 phone frame gets readable text); each copy is hidden in the other outputs. Text that
+                // changes over time (counter, typewriter) and shapes that draw on become a picture sequence (seq).
                 var text = it["text"] as JObject ?? EditorOps.DefaultTextStyle();
+                var states = type == "shape" ? ShapeStates(it, fps) : TextStates(text, it, fps, p["markers"] as JArray);
                 var outs = canvases.Where(cv => (bool?)it["variants"]?[cv.name]?["hidden"] != true).ToList();
                 foreach (var (name, vw, vh) in outs)
                 {
                     var copy = (JObject)it.DeepClone();
                     var box = (it["variants"]?[name]?["box"] as JObject) ?? (it["box"] as JObject) ?? Rect(0.1, 0.72, 0.8, 0.16);
                     int bw = Math.Max(2, (int)Math.Round(D(box["w"], 1) * vw)), bh = Math.Max(2, (int)Math.Round(D(box["h"], 1) * vh));
-                    copy["type"] = "image"; copy["src"] = TextPng(projId, text, bw, bh, Math.Min(vw, vh));
+                    int unit = Math.Min(vw, vh);
+                    copy["type"] = "image"; copy["src"] = TextPng(projId, states[0].style, bw, bh, unit);
+                    if (states.Count > 1)
+                        copy["seq"] = new JArray(states.Select(s => new JObject { ["t"] = Math.Round(s.t, 6), ["src"] = TextPng(projId, s.style, bw, bh, unit) }));
                     copy["fit"] = "fill"; copy["crop"] = Rect(0, 0, 1, 1);
-                    copy.Remove("text");
+                    copy.Remove("text"); copy.Remove("shape");
+                    if (copy["anim"] is JObject an) foreach (var k in new[] { "in", "out" }) if ((string?)an[k]?["type"] == "typewriter") an.Remove(k);   // drawn into the pictures
                     if (outs.Count > 1)
                     {
                         copy["id"] = (string?)it["id"] + (name == "main" ? "" : "_" + name);
@@ -154,6 +160,66 @@ namespace SpartaClips
             outJ["output"] = output;
             if (p["markers"] is JArray mk) outJ["markers"] = mk.DeepClone();
             return outJ;
+        }
+
+        // ───────────────────────────── text and shapes over time ─────────────────────────────
+
+        /// <summary>Most pictures one item turns into (longer counters show every other value).</summary>
+        public const int MaxStates = 1200;
+
+        /// <summary>The text style an item shows at item-local lt: the counter's value in the text, the typewriter's
+        /// characters as "reveal" (mirror of editor-core.js FX.textAt, so the pictures' cache keys match).</summary>
+        public static JObject TextAt(JObject text, JObject item, double lt, JArray? markers)
+        {
+            var o = (JObject)text.DeepClone();
+            string value = EditorEffects.TextValue(text, lt, D(item["start"], 0), markers);
+            o["value"] = value;
+            o.Remove("counter");
+            var st = EditorEffects.Anim(item["anim"] as JObject, lt, D(item["dur"], 0));
+            if (st.Reveal < 1) o["reveal"] = EditorEffects.RevealCount(value, st.Reveal);
+            return o;
+        }
+
+        /// <summary>The styles a text item goes through, sampled every frame (consecutive equal ones merged): (item-local
+        /// start time, style). One entry when it never changes.</summary>
+        public static List<(double t, JObject style)> TextStates(JObject text, JObject item, double fps, JArray? markers)
+        {
+            bool counter = text["counter"] is JObject cn && (bool?)cn["on"] != false;
+            if (!counter && !EditorEffects.HasTypewriter(item["anim"] as JObject)) return new List<(double, JObject)> { (0, TextAt(text, item, 0, markers)) };
+            return Sample(D(item["dur"], 0), fps, lt => TextAt(text, item, lt, markers));
+        }
+
+        /// <summary>The key object of a shape picture (the shape + its draw-on progress); TextKey / TextPng take it like a
+        /// text style (the "__shape" field tells the drawing apart).</summary>
+        public static JObject ShapeKey(JObject shape, double p)
+        {
+            var o = (JObject)shape.DeepClone();
+            o.Remove("draw");
+            o["__shape"] = 1; o["p"] = Math.Round(p, 5);
+            return o;
+        }
+        public static List<(double t, JObject style)> ShapeStates(JObject item, double fps)
+        {
+            var shape = item["shape"] as JObject ?? new JObject { ["kind"] = "rect" };
+            if ((bool?)shape["draw"]?["on"] != true) return new List<(double, JObject)> { (0, ShapeKey(shape, 1)) };
+            return Sample(D(item["dur"], 0), fps, lt => ShapeKey(shape, EditorEffects.QuantProgress(EditorEffects.DrawProgress(shape, lt))));
+        }
+
+        private static List<(double t, JObject style)> Sample(double dur, double fps, Func<double, JObject> at)
+        {
+            var r = new List<(double t, JObject style)>();
+            string last = "";
+            long n = Math.Max(1, (long)Math.Ceiling(dur * fps - 1e-6));
+            for (long k = 0; k < n; k++)
+            {
+                double lt = k / fps;
+                var s = at(lt);
+                var sb = new StringBuilder(); Canon(s, sb); string sig = sb.ToString();
+                if (sig == last) continue;
+                last = sig; r.Add((lt, s));
+            }
+            while (r.Count > MaxStates) r = r.Where((_, i) => i % 2 == 0 || i == r.Count - 1).ToList();
+            return r;
         }
 
         private static (int w, int h) Scaled(int w, int h, int height)
@@ -239,7 +305,7 @@ namespace SpartaClips
         {
             string path = TextPngPath(projectId, TextKey(text, bw, bh, unit));
             if (File.Exists(path)) return path;
-            using (var bmp = DrawText(text, bw, bh, unit)) bmp.Save(path + ".tmp", ImageFormat.Png);
+            using (var bmp = text["__shape"] != null ? DrawShape(text, bw, bh, unit) : DrawText(text, bw, bh, unit)) bmp.Save(path + ".tmp", ImageFormat.Png);
             File.Move(path + ".tmp", path, true);
             return path;
         }
@@ -263,56 +329,88 @@ namespace SpartaClips
             FontFamily fam;
             try { fam = new FontFamily((string?)t["font"] ?? "Segoe UI"); } catch { fam = FontFamily.GenericSansSerif; }
             if (!fam.IsStyleAvailable(style)) style = fam.IsStyleAvailable(FontStyle.Bold) ? FontStyle.Bold : FontStyle.Regular;
+            var subStyle = (style & FontStyle.Italic) != 0 && fam.IsStyleAvailable(FontStyle.Italic) ? FontStyle.Italic : FontStyle.Regular;
+            if (!fam.IsStyleAvailable(subStyle)) subStyle = style;
             float lineH = (float)(size * D(t["lineHeight"], 1.15));
+            // lower-third template: a smaller second block (sub) and an accent bar on the left
+            string sub = (string?)t["sub"] ?? "", accent = (string?)t["accent"] ?? "";
+            float subSize = (float)Math.Max(2, (t["subSize"] != null ? D(t["subSize"], 0.04) : D(t["size"], 0.075) * 0.55) * unit);
+            float subLineH = (float)(subSize * D(t["lineHeight"], 1.15));
             var bgo = t["bg"] as JObject;
             bool bgOn = (bool?)bgo?["on"] == true;
             float pad = bgOn ? (float)(D(bgo!["pad"], 0.3) * size) : 0;
-            float maxW = Math.Max(10, bw - pad * 2);
+            float barW = accent.Length > 0 ? Math.Max(2, size * 0.14f) : 0, inset = accent.Length > 0 ? barW + size * 0.45f : 0;
+            float maxW = Math.Max(10, bw - pad * 2 - inset);
 
             using var font = new Font(fam, size, style, GraphicsUnit.Pixel);
+            using var subFont = new Font(fam, subSize, subStyle, GraphicsUnit.Pixel);
             using var fmt = (StringFormat)StringFormat.GenericTypographic.Clone();
             fmt.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
-            float Measure(string s) => s.Length == 0 ? 0 : g.MeasureString(s, font, PointF.Empty, fmt).Width;
-
-            var lines = new List<string>();
-            foreach (var para in value.Replace("\r", "").Split('\n'))
+            float Measure(string s, Font f) => s.Length == 0 ? 0 : g.MeasureString(s, f, PointF.Empty, fmt).Width;
+            List<(string s, bool wrap)> Wrap(string text, Font f)
             {
-                var words = para.Split(' ');
-                string cur = "";
-                foreach (var w in words)
+                var r = new List<(string s, bool wrap)>();
+                foreach (var para in text.Replace("\r", "").Split('\n'))
                 {
-                    string tryS = cur.Length == 0 ? w : cur + " " + w;
-                    if (cur.Length > 0 && Measure(tryS) > maxW) { lines.Add(cur); cur = w; }
-                    else cur = tryS;
+                    string cur = ""; bool any = false;
+                    foreach (var w in para.Split(' '))
+                    {
+                        string tryS = any ? cur + " " + w : w;
+                        if (any && Measure(tryS, f) > maxW) { r.Add((cur, true)); cur = w; }
+                        else { cur = tryS; any = true; }
+                    }
+                    r.Add((cur, false));
                 }
-                lines.Add(cur);
+                return r;
             }
-            float totalH = lines.Count * lineH;
+            var lines = Wrap(value, font);
+            var subLines = sub.Length > 0 ? Wrap(sub, subFont) : new List<(string s, bool wrap)>();
+            float totalH = lines.Count * lineH + subLines.Count * subLineH;
             string align = (string?)t["align"] ?? "center", valign = (string?)t["valign"] ?? "middle";
             float top = valign == "top" ? pad : valign == "bottom" ? bh - pad - totalH : (bh - totalH) / 2;
-            var widths = lines.Select(Measure).ToList();
-            float maxLine = widths.Count > 0 ? widths.Max() : 0;
+            var widths = lines.Select(l => Measure(l.s, font)).ToList();
+            var subWidths = subLines.Select(l => Measure(l.s, subFont)).ToList();
+            float maxLine = widths.Concat(subWidths).DefaultIfEmpty(0).Max();
+            float blockW = maxLine + inset;
+            float bx0 = align == "left" ? pad : align == "right" ? bw - pad - blockW : (bw - blockW) / 2;
+            float X(float w) => bx0 + inset + (align == "left" ? 0 : align == "right" ? maxLine - w : (maxLine - w) / 2);
 
-            float X(float w) => align == "left" ? pad : align == "right" ? bw - pad - w : (bw - w) / 2;
-
-            if (bgOn)
+            if (bgOn && maxLine > 0)
             {
                 var col = ParseColor((string?)bgo!["color"] ?? "#000000", D(bgo["opacity"], 0.55));
                 float r = (float)(D(bgo["radius"], 0.25) * size);
-                float bx = X(maxLine) - pad, by = top - pad * 0.6f, bwid = maxLine + pad * 2, bhgt = totalH + pad * 1.2f;
-                using var path = RoundRect(bx, by, bwid, bhgt, r);
+                using var path = RoundRect(bx0 - pad, top - pad * 0.6f, blockW + pad * 2, totalH + pad * 1.2f, r);
                 using var br = new SolidBrush(col);
                 g.FillPath(br, path);
             }
+            if (accent.Length > 0 && totalH > 0) { using var ab = new SolidBrush(ParseColor(accent, 1)); g.FillRectangle(ab, bx0, top, barW, totalH); }
+
+            // typewriter: the first "reveal" characters (line breaks do not count, the space a wrap ate does)
+            var shown = lines.Select(l => l.s.EnumerateRunes().Count()).ToList();
+            if (t["reveal"] != null)
+            {
+                double left = Math.Max(0, D(t["reveal"], 0));
+                for (int i = 0; i < lines.Count; i++) { int n = shown[i]; shown[i] = (int)Math.Min(n, left); left = Math.Max(0, left - n - (lines[i].wrap ? 1 : 0)); }
+            }
+            string Cut(int i) { var runes = lines[i].s.EnumerateRunes().ToList(); return shown[i] >= runes.Count ? lines[i].s : string.Concat(runes.Take(shown[i]).Select(r => r.ToString())); }
 
             using var textPath = new GraphicsPath();
+            using var subPath = new GraphicsPath();
             float emSize = size;   // a bitmap Graphics draws in pixels
             for (int i = 0; i < lines.Count; i++)
             {
-                if (lines[i].Length == 0) continue;
+                string s = Cut(i);
+                if (s.Length == 0) continue;
                 float y = top + i * lineH + (lineH - size) / 2;
-                textPath.AddString(lines[i], fam, (int)style, emSize, new PointF(X(widths[i]), y), fmt);
+                textPath.AddString(s, fam, (int)style, emSize, new PointF(X(widths[i]), y), fmt);
             }
+            for (int j = 0; j < subLines.Count; j++)
+            {
+                if (subLines[j].s.Length == 0) continue;
+                float y = top + lines.Count * lineH + j * subLineH + (subLineH - subSize) / 2;
+                subPath.AddString(subLines[j].s, fam, (int)subStyle, subSize, new PointF(X(subWidths[j]), y), fmt);
+            }
+            if (subPath.PointCount > 0) textPath.AddPath(subPath, false);   // GDI+ refuses an empty path ("Parameter is not valid")
             var sh = t["shadow"] as JObject;
             if ((bool?)sh?["on"] == true)
             {
@@ -336,7 +434,52 @@ namespace SpartaClips
                 using var pen = new Pen(ParseColor((string?)ol!["color"] ?? "#000000", 1), (float)(D(ol["width"], 0.1) * size * 2)) { LineJoin = LineJoin.Round };
                 g.DrawPath(pen, textPath);
             }
-            using (var fill = new SolidBrush(ParseColor((string?)t["color"] ?? "#ffffff", 1))) g.FillPath(fill, textPath);
+            if (subLines.Count == 0) { using var fill = new SolidBrush(ParseColor((string?)t["color"] ?? "#ffffff", 1)); g.FillPath(fill, textPath); }
+            else
+            {
+                // the title in its colour, the sub lines in theirs (textPath holds both for the shadow and outline)
+                using var titlePath = new GraphicsPath();
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    string s = Cut(i); if (s.Length == 0) continue;
+                    titlePath.AddString(s, fam, (int)style, emSize, new PointF(X(widths[i]), top + i * lineH + (lineH - size) / 2), fmt);
+                }
+                using (var fill = new SolidBrush(ParseColor((string?)t["color"] ?? "#ffffff", 1))) g.FillPath(fill, titlePath);
+                using (var fill2 = new SolidBrush(ParseColor((string?)t["subColor"] ?? "#d9d9de", 1))) g.FillPath(fill2, subPath);
+            }
+            return bmp;
+        }
+
+        /// <summary>GDI+ version of the editor's shape drawing (editor-preview.js E.drawShape): the outline from
+        /// EditorEffects.Shape (cut to the draw-on progress "p"), fill first (fading in with the drawing), then the
+        /// stroke with round joins and caps, then an arrow's head.</summary>
+        public static Bitmap DrawShape(JObject s, int bw, int bh, int unit)
+        {
+            var bmp = new Bitmap(Math.Max(2, bw), Math.Max(2, bh), PixelFormat.Format32bppArgb);
+            using var g = Graphics.FromImage(bmp);
+            g.Clear(Color.Transparent);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            double p = D(s["p"], 1);
+            var geo = EditorEffects.Shape(s, bw, bh, unit, p);
+            var fill = s["fill"] as JObject;
+            if (geo.Closed && (bool?)fill?["on"] == true && p > 0)
+            {
+                var full = EditorEffects.Shape(s, bw, bh, unit, 1);
+                using var fp = new GraphicsPath();
+                fp.AddPolygon(full.Path.Select(q => new PointF((float)q.x, (float)q.y)).ToArray());
+                using var br = new SolidBrush(ParseColor((string?)fill!["color"] ?? "#ffffff", D(fill["opacity"], 0.35) * Math.Min(1, p)));
+                g.FillPath(br, fp);
+            }
+            var stroke = s["stroke"] as JObject;
+            if (geo.Width > 0 && geo.Path.Count >= 2)
+            {
+                using var pen = new Pen(ParseColor((string?)stroke?["color"] ?? "#ffffff", 1), (float)geo.Width) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
+                var pts = geo.Path.Select(q => new PointF((float)q.x, (float)q.y)).ToArray();
+                if (geo.Closed && p >= 1) { using var gp = new GraphicsPath(); gp.AddPolygon(pts.Take(pts.Length - 1).ToArray()); g.DrawPath(pen, gp); }
+                else g.DrawLines(pen, pts);
+                if (geo.Head != null) g.DrawLines(pen, geo.Head.Select(q => new PointF((float)q.x, (float)q.y)).ToArray());
+            }
             return bmp;
         }
 
