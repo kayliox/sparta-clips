@@ -13,8 +13,8 @@ using Newtonsoft.Json.Linq;
 namespace SpartaClips
 {
     /// <summary>
-    /// Render engine of the multi-clip editor: turns an editor project (docs/EDITOR_PROJECT.md, v1) into ONE ffmpeg
-    /// command and runs it. Self-contained (BCL + Newtonsoft.Json only).
+    /// Render engine of the multi-clip editor: turns an editor project (docs/EDITOR_PROJECT.md, v1 and v2) into ONE
+    /// ffmpeg command and runs it. Self-contained (BCL + Newtonsoft.Json only).
     ///
     /// Graph layout:
     ///  - base = color source (canvas size/fps/bg) trimmed to the exact frame count of the project;
@@ -29,10 +29,14 @@ namespace SpartaClips
     ///  - every sound source (game stream / mic / chat sidecar / music) is cut, levelled, faded, delayed to its
     ///    timeline sample and mixed with amix normalize=0, then alimiter 0.95, padded/trimmed to the project length;
     ///    mono sources play at full level on both channels.
+    /// v2 adds (EditorRender.Motion.cs / .Audio.cs, EditorCaptions.cs): speed and speed ramps (setpts + optional frame
+    /// blending / motion interpolation; atempo for the sound), crop / box / opacity keyframes (perspective passes),
+    /// output variants (e.g. a 9:16 phone version with per-item overrides), burned-in captions (libass), music ducking
+    /// and two-pass loudness levelling.
     /// Times are snapped to the canvas frame grid (audio follows the same snapped times) so picture and sound agree.
     /// A long graph goes to a temp file via "-/filter_complex" (this ffmpeg master no longer has -filter_complex_script).
     /// </summary>
-    internal static class EditorRender
+    internal static partial class EditorRender
     {
         /// <summary>Diagnostics hook (ffmpeg failures, skipped items). Null = silent.</summary>
         public static Action<string>? Log;
@@ -40,6 +44,10 @@ namespace SpartaClips
         /// <summary>ffprobe used by BuildArgs to read source sizes / audio presence. RenderAsync fills it from the
         /// ffmpeg folder when unset; BuildArgs alone falls back to "ffprobe" on PATH.</summary>
         public static string? FfprobePath { get; set; }
+
+        /// <summary>ffmpeg used by the analysis passes of BuildArgs (ducking, loudness). RenderAsync sets it; unset =
+        /// next to <see cref="FfprobePath"/>, else "ffmpeg" on PATH.</summary>
+        public static string? FfmpegPath { get; set; }
 
         private const int AudioRate = 48000;
         private const int ScriptThreshold = 8000;      // graph longer than this goes to a file (-/filter_complex)
@@ -59,18 +67,43 @@ namespace SpartaClips
         /// -g, -pix_fmt, -r and the audio settings are added here. Throws on an unusable project.
         /// If the graph is long it is written to a temp file (path inside the returned args).</summary>
         public static string BuildArgs(string projectJson, string outPath, string videoEncoderArgs, out double totalSeconds)
-            => BuildCore(projectJson, outPath, videoEncoderArgs, out totalSeconds, out _);
+            => BuildArgs(projectJson, outPath, videoEncoderArgs, null, out totalSeconds);
+
+        /// <summary>As above, for an output variant (output.variants[].name, e.g. "phone"); null = the main render.
+        /// Runs the analysis passes (ducking, loudness) synchronously when the project needs them.</summary>
+        public static string BuildArgs(string projectJson, string outPath, string videoEncoderArgs, string? variant, out double totalSeconds)
+            => BuildCore(projectJson, outPath, videoEncoderArgs, variant, out totalSeconds, new List<string>(), null, CancellationToken.None);
+
+        /// <summary>Names of the project's output variants (output.variants[].name).</summary>
+        public static IReadOnlyList<string> Variants(string projectJson)
+        {
+            try
+            {
+                var arr = JObject.Parse(projectJson)["output"]?["variants"] as JArray;
+                return arr == null ? Array.Empty<string>()
+                                   : arr.OfType<JObject>().Select(v => Str(v["name"]) ?? "").Where(n => n.Length > 0).Distinct().ToList();
+            }
+            catch { return Array.Empty<string>(); }
+        }
 
         /// <summary>Render the project to <paramref name="outPath"/> (written to a temp file next to it, moved into
         /// place only on success). Progress 0..1. Cancellation kills ffmpeg and returns false (no exception, no
         /// output left behind). Failures return false and log the last ffmpeg stderr lines through <see cref="Log"/>.</summary>
+        public static Task<bool> RenderAsync(string ffmpegPath, string projectJson, string outPath, string videoEncoderArgs,
+                                             IProgress<double>? progress, CancellationToken ct)
+            => RenderAsync(ffmpegPath, projectJson, outPath, videoEncoderArgs, progress, ct, null);
+
+        /// <summary>As above, for an output variant (null = the main render). The container follows the extension of
+        /// <paramref name="outPath"/>: .mkv = Matroska, .mov = QuickTime, anything else = MP4.</summary>
         public static async Task<bool> RenderAsync(string ffmpegPath, string projectJson, string outPath, string videoEncoderArgs,
-                                                   IProgress<double>? progress, CancellationToken ct)
+                                                   IProgress<double>? progress, CancellationToken ct, string? variant)
         {
-            string? tmp = null, script = null;
+            string? tmp = null;
+            var temps = new List<string>();
             Process? p = null;
             try
             {
+                FfmpegPath = ffmpegPath;
                 if (string.IsNullOrEmpty(FfprobePath) || !File.Exists(FfprobePath))
                 {
                     string? dir = Path.GetDirectoryName(ffmpegPath);
@@ -83,16 +116,15 @@ namespace SpartaClips
                 // not ".mp4": the clip folder watcher must not pick up a half-written render
                 tmp = Path.Combine(outDir, Path.GetFileName(full) + ".rendering-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp");
 
-                // probing runs ffprobe per source: keep it off the caller's (UI) thread
+                // probing / analysis runs ffprobe and ffmpeg passes: keep it off the caller's (UI) thread
                 string tmpPath = tmp;
                 var built = await Task.Run(() =>
                 {
-                    string a = BuildCore(projectJson, tmpPath, videoEncoderArgs, out double t, out string? sp, full);
-                    return (args: a, total: t, script: sp);
-                }).ConfigureAwait(false);
+                    string a = BuildCore(projectJson, tmpPath, videoEncoderArgs, variant, out double t, temps, full, ct);
+                    return (args: a, total: t);
+                }, ct).ConfigureAwait(false);
                 string args = built.args;
                 double total = built.total;
-                script = built.script;
                 ct.ThrowIfCancellationRequested();
 
                 var psi = new ProcessStartInfo(ffmpegPath, "-progress pipe:1 -nostats -loglevel error " + args)
@@ -165,6 +197,13 @@ namespace SpartaClips
                     Log?.Invoke($"[editor] ffmpeg failed (exit {p.ExitCode}{(stalled ? ", stalled" : "")}): {tail}");
                     return false;
                 }
+                // finalise like ClipFfmpeg: a real duration first (ffprobe reads any container, MKV included), then move
+                double secs = ProbeDuration(tmp);
+                if (secs <= 0)
+                {
+                    Log?.Invoke("[editor] render has no duration, discarded: " + Path.GetFileName(full));
+                    return false;
+                }
                 File.Move(tmp, full, true);
                 tmp = null;
                 progress?.Report(1.0);
@@ -181,7 +220,7 @@ namespace SpartaClips
             {
                 if (p != null) { try { if (!p.HasExited) p.WaitForExit(5000); } catch { } p.Dispose(); }
                 if (tmp != null) TryDelete(tmp);
-                if (script != null) TryDelete(script);
+                foreach (var f in temps) TryDelete(f);
             }
         }
 
@@ -190,9 +229,10 @@ namespace SpartaClips
         private sealed class TrackDef
         {
             public string Id = "";
-            public bool IsVideo;
+            public bool IsVideo, IsCaptions;
             public bool Muted, Hidden;
             public int Index;
+            public JObject? Json;
         }
 
         private struct RectD
@@ -227,6 +267,13 @@ namespace SpartaClips
             public ProbeInfo? Probe;
             public Geo? Geo;
             public long N => Ef - Sf;
+            // v2
+            public TimeMap Map = new TimeMap();
+            public string Interp = "none";
+            public List<Key>? KfCrop, KfBox, KfOpacity;
+            public Anim? Anim;
+            public DuckDef? Duck;
+            public string? DuckExpr;
         }
 
         private sealed class TransDef
@@ -243,6 +290,7 @@ namespace SpartaClips
             public bool HasVideo, HasAudio;
             public int AudioChannels;  // of the first audio stream
             public double Duration;    // 0 = unknown
+            public double Fps;         // 0 = unknown
         }
 
         private sealed class Ctx
@@ -262,21 +310,52 @@ namespace SpartaClips
             }
         }
 
+        /// <summary>The parsed project the graph builders share (the final render and every analysis pass).</summary>
+        private sealed class Model
+        {
+            public Ctx C = null!;
+            public int Version = 1;
+            public List<ItemDef> Items = new List<ItemDef>();
+            public List<TrackDef> CaptionTracks = new List<TrackDef>();
+            public List<TransDef> Transitions = new List<TransDef>();
+            public long Frames;
+            public double TotalSeconds;
+            public long TotalSamples;
+            public bool LoudOn;
+            public double Lufs = -14;
+            public Ctx NewCtx() => new Ctx { FpsNum = C.FpsNum, FpsDen = C.FpsDen, W = C.W, H = C.H };
+        }
+
         // ───────────────────────────── builder ─────────────────────────────
 
-        private static string BuildCore(string projectJson, string outPath, string videoEncoderArgs, out double totalSeconds,
-                                        out string? scriptPath, string? finalOutPath = null)
+        private static string BuildCore(string projectJson, string outPath, string videoEncoderArgs, string? variant, out double totalSeconds,
+                                        List<string> temps, string? finalOutPath, CancellationToken ct)
         {
-            scriptPath = null;
             JObject root = JObject.Parse(projectJson);
             var c = new Ctx();
+            var m = new Model { C = c };
+            m.Version = (int)Num(root["version"], 1);
 
-            // canvas
+            // canvas (a variant brings its own size)
             var canvas = root["canvas"] as JObject ?? new JObject();
+            JObject? varDef = null;
+            if (!string.IsNullOrEmpty(variant))
+            {
+                varDef = (root["output"]?["variants"] as JArray)?.OfType<JObject>().FirstOrDefault(v => string.Equals(Str(v["name"]), variant, StringComparison.Ordinal));
+                if (varDef == null) throw new ArgumentException("the project has no output variant named '" + variant + "'");
+                var vc = (JObject)canvas.DeepClone();
+                if (varDef["canvas"] is JObject vco) foreach (var prop in vco.Properties()) vc[prop.Name] = prop.Value.DeepClone();
+                canvas = vc;
+            }
             c.W = Even(Math.Clamp((int)Num(canvas["w"], 1920), 2, 16384));
             c.H = Even(Math.Clamp((int)Num(canvas["h"], 1080), 2, 16384));
             (c.FpsNum, c.FpsDen) = FpsRational(Num(canvas["fps"], 60));
             string bg = ParseColor(Str(canvas["bg"]) ?? "#000000");
+
+            // output settings: loudness levelling is on by default from format v2 on
+            var outJ = root["output"] as JObject;
+            if (outJ?["loudness"] is JObject lj) { m.LoudOn = Bool(lj["on"], true); m.Lufs = Math.Clamp(Num(lj["lufs"], -14), -40, -5); }
+            else m.LoudOn = m.Version >= 2;
 
             // tracks
             var tracks = new Dictionary<string, TrackDef>(StringComparer.Ordinal);
@@ -287,24 +366,29 @@ namespace SpartaClips
                 {
                     string id = Str(t["id"]) ?? "";
                     if (id.Length == 0 || tracks.ContainsKey(id)) continue;
+                    string kindT = (Str(t["kind"]) ?? "").ToLowerInvariant();
                     tracks[id] = new TrackDef
                     {
                         Id = id,
-                        IsVideo = !string.Equals(Str(t["kind"]), "audio", StringComparison.OrdinalIgnoreCase),
+                        IsVideo = kindT != "audio" && kindT != "captions",
+                        IsCaptions = kindT == "captions",
                         Muted = Bool(t["muted"], false),
                         Hidden = Bool(t["hidden"], false),
                         Index = ti++,
+                        Json = t,
                     };
                 }
             }
+            m.CaptionTracks = tracks.Values.Where(t => t.IsCaptions && !t.Hidden).OrderBy(t => t.Index).ToList();
 
-            // items
-            var items = new List<ItemDef>();
+            // items (a variant's per-item overrides applied first)
+            var items = m.Items;
             if (root["items"] is JArray ia)
             {
                 int li = 0;
-                foreach (var jo in ia.OfType<JObject>())
+                foreach (var jo0 in ia.OfType<JObject>())
                 {
+                    var jo = variant == null ? jo0 : ApplyVariant(jo0, variant);
                     var it = ParseItem(jo, li++, tracks, c);
                     if (it != null) items.Add(it);
                 }
@@ -314,11 +398,18 @@ namespace SpartaClips
             long nFrames;
             double durReq = Num(root["duration"], 0);
             if (durReq > 0) nFrames = (long)Math.Round(durReq * c.FpsNum / c.FpsDen);
-            else nFrames = items.Count == 0 ? 0 : items.Max(i => i.Ef);
+            else
+            {
+                nFrames = items.Count == 0 ? 0 : items.Max(i => i.Ef);
+                foreach (var ct2 in m.CaptionTracks)   // captions alone also make a project long enough to show them
+                    foreach (var q in EditorCaptions.ParseCues(ct2.Json?["items"]))
+                        nFrames = Math.Max(nFrames, (long)Math.Round((q.Start + q.Dur) * c.FpsNum / c.FpsDen));
+            }
             if (nFrames < 1) throw new ArgumentException("the project is empty (no items and no duration)");
             totalSeconds = c.Sec(nFrames);
             long totalSamples = (long)Math.Round(totalSeconds * AudioRate);
-            items = items.Where(i => i.Sf < nFrames).ToList();   // starts after the end: nothing to show or hear
+            m.Frames = nFrames; m.TotalSeconds = totalSeconds; m.TotalSamples = totalSamples;
+            items.RemoveAll(i => i.Sf >= nFrames);   // starts after the end: nothing to show or hear
 
             // refuse to overwrite a source
             string outFull = Path.GetFullPath(finalOutPath ?? outPath);
@@ -336,7 +427,18 @@ namespace SpartaClips
                 if (!File.Exists(it.Src)) throw new FileNotFoundException("source not found: " + it.Src);
                 it.Probe = Probe(it.Src);
                 if (!it.Probe.HasVideo && it.Kind == "image") throw new InvalidDataException("not an image: " + it.Src);
-                if (!it.Track.Hidden && it.Probe.HasVideo && it.Opacity > 0.0005) it.Geo = Geometry(it, c);
+                if (it.Kind == "video") it.Map.Prepare(c.Sec(1), it.N);
+                if (!it.Track.Hidden && it.Probe.HasVideo)
+                {
+                    if (HasMotion(it)) it.Geo = AnimGeometry(it, c);
+                    else
+                    {
+                        if (it.KfCrop != null) it.Crop = ToRect(it.KfCrop[0].V);
+                        if (it.KfBox != null) it.Box = ToRect(it.KfBox[0].V);
+                        if (it.KfOpacity != null) it.Opacity = Math.Clamp(it.KfOpacity[0].V[0], 0, 1);
+                        if (it.Opacity > 0.0005) it.Geo = Geometry(it, c);
+                    }
+                }
             }
             foreach (var it in items)
                 if (it.Kind == "audio" && !it.Track.Muted && it.Vol > 0 && !File.Exists(it.Src))
@@ -350,7 +452,7 @@ namespace SpartaClips
                                .OrderBy(i => i.Track.Index).ThenBy(i => i.Sf).ThenBy(i => i.ListIndex).ToList();
 
             // transitions (entering items)
-            var transitions = new List<TransDef>();
+            var transitions = m.Transitions;
             foreach (var b in visuals)
             {
                 if (b.TransType == null || b.TransDur <= 0) continue;
@@ -372,7 +474,8 @@ namespace SpartaClips
                 transitions.Add(new TransDef { A = a, B = b, Start = b.Sf, Frames = d, Type = b.TransType });
             }
 
-            // draw ops in z-order: (track, start, list index); a transition sits at its incoming item's place
+            // draw ops in z-order: (track, start, list index); a transition sits at its incoming item's place; a
+            // captions track burns its captions over everything below it
             var ops = new List<(int track, long sf, int li, int sub, Action draw)>();
             foreach (var it in visuals)
             {
@@ -408,68 +511,49 @@ namespace SpartaClips
                     }));
                 }
             }
+            foreach (var ctr in m.CaptionTracks)
+            {
+                var cues = EditorCaptions.ParseCues(ctr.Json?["items"]);
+                if (cues.Count == 0) continue;
+                string ass = EditorCaptions.BuildAss(EditorCaptions.ParseStyle(ctr.Json?["style"]), cues, c.W, c.H);
+                string assPath = Path.Combine(Path.GetTempPath(), "sparta_editor_captions_" + Guid.NewGuid().ToString("N") + ".ass");
+                File.WriteAllText(assPath, ass, new UTF8Encoding(false));
+                temps.Add(assPath);
+                ops.Add((ctr.Index, 0, int.MaxValue, 0, () =>
+                {
+                    string next = c.L("v");
+                    c.Chains.Add($"{cur}ass=filename={FilterPath(assPath)}{next}");
+                    cur = next;
+                }));
+            }
             foreach (var op in ops.OrderBy(o => o.track).ThenBy(o => o.sf).ThenBy(o => o.li).ThenBy(o => o.sub)) op.draw();
             c.Chains.Add($"{cur}format=yuv420p,setsar=1[vout]");
 
-            // ── audio ──
-            var sounds = new List<string>();
-            foreach (var it in items.OrderBy(i => i.ListIndex))
-            {
-                if (it.Track.Muted || it.N < 1) continue;
-                var fades = new List<string>();
-                double len = c.Sec(it.N);
-                if (it.FadeIn > 0) fades.Add($"afade=t=in:st=0:d={F(Math.Min(it.FadeIn, len))}");
-                if (it.FadeOut > 0) { double fo = Math.Min(it.FadeOut, len); fades.Add($"afade=t=out:st={F(len - fo)}:d={F(fo)}"); }
-                var head = transitions.FirstOrDefault(t => t.B == it);
-                if (head != null) fades.Add($"afade=t=in:st=0:d={F(c.Sec(head.Frames))}");
-                foreach (var t in transitions.Where(t => t.A == it))
-                    fades.Add($"afade=t=out:st={F(c.Sec(t.Start - it.Sf))}:d={F(c.Sec(t.Frames))}");
-
-                if (it.Kind == "audio")
-                {
-                    if (it.Vol <= 0) continue;
-                    var pr = Probe(it.Src);
-                    if (!pr.HasAudio) { Log?.Invoke($"[editor] {it.Id}: no sound in {it.Src}, skipped"); continue; }
-                    sounds.Add(AudioSource(c, it.Src, it.In, it, it.Vol, pr.AudioChannels, fades));
-                }
-                else if (it.Kind == "video")
-                {
-                    if (it.Game.On && it.Game.Vol > 0 && it.Probe != null && it.Probe.HasAudio)
-                        sounds.Add(AudioSource(c, it.Src, it.In, it, it.Game.Vol, it.Probe.AudioChannels, fades));
-                    foreach (var side in new[] { it.Mic, it.Chat })
-                    {
-                        if (!side.On || side.Vol <= 0 || string.IsNullOrWhiteSpace(side.Path)) continue;
-                        if (!File.Exists(side.Path)) { Log?.Invoke($"[editor] {it.Id}: sidecar missing, skipped: {side.Path}"); continue; }
-                        ProbeInfo spr;
-                        try { spr = Probe(side.Path!); }
-                        catch (Exception ex) { Log?.Invoke($"[editor] {it.Id}: sidecar unreadable, skipped: {ex.Message}"); continue; }
-                        if (!spr.HasAudio) continue;
-                        sounds.Add(AudioSource(c, side.Path!, it.In, it, side.Vol, spr.AudioChannels, fades));
-                    }
-                }
-            }
+            // ── audio ── (ducking and loudness first run their own audio-only passes)
+            PrepareDucking(m, ct);
+            double gainDb = 0;
+            if (m.LoudOn) gainDb = LoudnessGain(m, m.Lufs, ct);
+            var sounds = CollectSounds(c, m, (_, _) => true, true);
             if (sounds.Count == 0)
                 c.Chains.Add($"anullsrc=r={AudioRate}:cl=stereo,atrim=end_sample={totalSamples}[aout]");
             else
-            {
-                string mix = sounds.Count == 1 ? sounds[0] + "anull,"
-                                               : string.Concat(sounds) + $"amix=inputs={sounds.Count}:normalize=0:duration=longest:dropout_transition=0,";
-                c.Chains.Add($"{mix}alimiter=limit=0.95:level=0:latency=1,aresample={AudioRate},aformat=sample_fmts=fltp:sample_rates={AudioRate}:channel_layouts=stereo,apad=whole_len={totalSamples},atrim=end_sample={totalSamples}[aout]");
-            }
+                c.Chains.Add(MixChain(sounds, gainDb, m) + "[aout]");
 
             // ── assemble ──
             string graph = string.Join(";", c.Chains);
             string graphArg;
+            try   // graphs / caption scripts left behind by BuildArgs-only callers or a crash
+            {
+                foreach (var pat in new[] { "sparta_editor_graph_*.txt", "sparta_editor_captions_*.ass" })
+                    foreach (var old in Directory.EnumerateFiles(Path.GetTempPath(), pat))
+                        if (File.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddDays(-1)) TryDelete(old);
+            }
+            catch { }
             if (graph.Length > ScriptThreshold)
             {
-                try   // graphs left behind by BuildArgs-only callers or a crash
-                {
-                    foreach (var old in Directory.EnumerateFiles(Path.GetTempPath(), "sparta_editor_graph_*.txt"))
-                        if (File.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddDays(-1)) TryDelete(old);
-                }
-                catch { }
-                scriptPath = Path.Combine(Path.GetTempPath(), "sparta_editor_graph_" + Guid.NewGuid().ToString("N") + ".txt");
+                string scriptPath = Path.Combine(Path.GetTempPath(), "sparta_editor_graph_" + Guid.NewGuid().ToString("N") + ".txt");
                 File.WriteAllText(scriptPath, graph, new UTF8Encoding(false));
+                temps.Add(scriptPath);
                 graphArg = "-/filter_complex " + Q(scriptPath);
             }
             else graphArg = "-filter_complex " + Q(graph);
@@ -483,23 +567,54 @@ namespace SpartaClips
             sb.Append((videoEncoderArgs ?? "").Trim()).Append(' ');
             sb.Append($"-g {gop} -pix_fmt yuv420p -r {c.Rate} -fps_mode cfr ");
             sb.Append($"-c:a aac -b:a 192k -ar {AudioRate} -ac 2 ");
-            sb.Append("-movflags +faststart -f mp4 ").Append(Q(outPath));
+            sb.Append(Muxer(finalOutPath ?? outPath)).Append(Q(outPath));
             string args = sb.ToString();
             if (args.Length > MaxCommandLine)
             {
-                if (scriptPath != null) TryDelete(scriptPath);
+                foreach (var f in temps) TryDelete(f);
                 throw new ArgumentException($"the project has too many sources for one ffmpeg command ({c.Inputs.Count} inputs)");
             }
             return args;
         }
 
+        /// <summary>Muxer options from the output extension (the render writes to a .tmp, so -f is explicit).</summary>
+        private static string Muxer(string path)
+        {
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            if (ext == ".mkv") return "-f matroska ";
+            if (ext == ".mov") return "-movflags +faststart -f mov ";
+            return "-movflags +faststart -f mp4 ";
+        }
+
         private static long Z(ItemDef i) => i.Sf * 100000 + i.ListIndex;
+
+        /// <summary>The item as the named variant sees it: variants.&lt;name&gt; may set hidden, box, crop, fit, opacity
+        /// and kf.{crop,box,opacity}. A static box / crop override replaces the item's keyframes for it too.</summary>
+        private static JObject ApplyVariant(JObject item, string variant)
+        {
+            if (item["variants"]?[variant] is not JObject ov) return item;
+            var r = (JObject)item.DeepClone();
+            var kf = r["kf"] as JObject;
+            foreach (var name in new[] { "hidden", "fit", "opacity" })
+                if (ov[name] != null) r[name] = ov[name]!.DeepClone();
+            foreach (var name in new[] { "box", "crop" })
+                if (ov[name] != null) { r[name] = ov[name]!.DeepClone(); kf?.Remove(name); }
+            if (ov["opacity"] != null) kf?.Remove("opacity");
+            if (ov["kf"] is JObject okf)
+            {
+                if (kf == null) { kf = new JObject(); r["kf"] = kf; }
+                foreach (var prop in okf.Properties()) kf[prop.Name] = prop.Value.DeepClone();
+            }
+            return r;
+        }
 
         private static ItemDef? ParseItem(JObject jo, int listIndex, Dictionary<string, TrackDef> tracks, Ctx c)
         {
             string id = Str(jo["id"]) ?? ("#" + listIndex.ToString(Inv));
             string trackId = Str(jo["track"]) ?? "";
             if (!tracks.TryGetValue(trackId, out var track)) { Log?.Invoke($"[editor] {id}: unknown track '{trackId}', skipped"); return null; }
+            if (track.IsCaptions) { Log?.Invoke($"[editor] {id}: item on a captions track, skipped (captions live in the track)"); return null; }
+            if (Bool(jo["hidden"], false)) return null;   // hidden item: no picture, no sound
             string kind = (Str(jo["type"]) ?? "video").ToLowerInvariant();
             if (kind != "video" && kind != "image" && kind != "audio") { Log?.Invoke($"[editor] {id}: unknown type '{kind}', skipped"); return null; }
             if ((kind == "audio") == track.IsVideo) { Log?.Invoke($"[editor] {id}: {kind} item on a {(track.IsVideo ? "video" : "audio")} track, skipped"); return null; }
@@ -507,7 +622,9 @@ namespace SpartaClips
             if (src.Length == 0) { Log?.Invoke($"[editor] {id}: no src, skipped"); return null; }
 
             double start = Num(jo["start"], 0), dur = Num(jo["dur"], 0), inP = kind == "image" ? 0 : Math.Max(0, Num(jo["in"], 0));
-            if (start < 0) { dur += start; if (kind != "image") inP -= start; start = 0; }
+            // timeline time cut off at the front consumes source at the item's speed
+            double speed0 = kind == "video" && jo["ramp"] is not JArray ? Math.Clamp(Num(jo["speed"], 1), MinSpeed, MaxSpeed) : 1;
+            if (start < 0) { dur += start; if (kind != "image") inP -= start * speed0; start = 0; }
             if (dur <= 0) return null;
             long sf = (long)Math.Round(start * c.FpsNum / c.FpsDen), ef = (long)Math.Round((start + dur) * c.FpsNum / c.FpsDen);
             if (ef <= sf) return null;
@@ -535,6 +652,36 @@ namespace SpartaClips
                 it.Game = ParseSound(au["game"], true);
                 it.Mic = ParseSound(au["mic"], false);
                 it.Chat = ParseSound(au["chat"], false);
+            }
+            // v2: speed, ramp, interpolation (video only), keyframes (visual items), ducking (audio items)
+            if (kind == "video")
+            {
+                it.Map.Speed = Math.Clamp(Num(jo["speed"], 1), MinSpeed, MaxSpeed);
+                var ramp = ParseKeys(jo["ramp"], new[] { "v" }, new[] { 1.0 });
+                if (ramp != null) { foreach (var k in ramp) k.V[0] = Math.Clamp(k.V[0], MinSpeed, MaxSpeed); it.Map.Ramp = ramp; }
+                string ip = (Str(jo["interp"]) ?? "none").ToLowerInvariant();
+                it.Interp = ip is "blend" or "mci" ? ip : "none";
+            }
+            if (kind != "audio" && jo["kf"] is JObject kf)
+            {
+                string[] rf = { "x", "y", "w", "h" }; double[] rd = { 0, 0, 1, 1 };
+                it.KfCrop = ParseKeys(kf["crop"], rf, rd);
+                it.KfBox = ParseKeys(kf["box"], rf, rd);
+                it.KfOpacity = ParseKeys(kf["opacity"], new[] { "v" }, new[] { 1.0 });
+            }
+            if (kind == "audio" && jo["duck"] is JObject dk)
+            {
+                var d = new DuckDef { On = Bool(dk["on"], true) };
+                if (dk["by"] is JArray by)
+                {
+                    d.By = new HashSet<string>(by.Select(x => (Str(x) ?? "").ToLowerInvariant()).Where(x => x is "mic" or "chat" or "game"), StringComparer.Ordinal);
+                    if (d.By.Count == 0) d.On = false;
+                }
+                d.Db = Math.Clamp(-Math.Abs(Num(dk["db"], -12)), -60, 0);
+                d.AttackS = Math.Clamp(Num(dk["attack"], 150), 0, 5000) / 1000;
+                d.ReleaseS = Math.Clamp(Num(dk["release"], 500), 0, 10000) / 1000;
+                d.ThresholdDb = Math.Clamp(Num(dk["threshold"], -40), -80, -5);
+                it.Duck = d;
             }
             return it;
         }
@@ -606,42 +753,77 @@ namespace SpartaClips
             var pr = it.Probe!;
             var f = new List<string>();
             string head;
+            bool anim = it.Anim != null;
             bool fullFrame = g.SrcX == 0 && g.SrcY == 0 && g.SrcW == pr.Width && g.SrcH == pr.Height;
             string crop = fullFrame ? "" : $"crop={g.SrcW}:{g.SrcH}:{g.SrcX}:{g.SrcY}";
             if (it.Kind == "image")
             {
                 int k = c.AddInput("-an -sn -dn", it.Src);
                 head = $"[{k}:v]";
-                if (crop.Length > 0) f.Add(crop);
-                f.Add($"scale={g.DstW}:{g.DstH}:flags=bicubic");
-                f.Add("format=yuva420p");
-                f.Add("setsar=1");
+                if (!anim)
+                {
+                    if (crop.Length > 0) f.Add(crop);
+                    f.Add($"scale={g.DstW}:{g.DstH}:flags=bicubic");
+                    f.Add("format=yuva420p");
+                    f.Add("setsar=1");
+                }
                 f.Add("loop=loop=-1:size=1:start=0");
                 f.Add($"settb={c.FpsDen}/{c.FpsNum}");
                 f.Add("setpts=N");
                 f.Add($"trim=end_frame={n}");
                 f.Add($"fps={c.Rate}");
+                if (anim)
+                {
+                    if (crop.Length > 0) f.Add(crop);
+                    AnimTail(f, it, localStart, n);
+                }
             }
             else
             {
-                double ss = it.In + c.Sec(localStart);
+                var map = it.Map;
+                double ss = it.In + map.Src(localStart);
                 double dur = pr.Duration;
                 if (dur > 0 && ss > dur - 0.25) ss = Math.Max(0, dur - 0.25);   // past the end: freeze the last frames
+                double span = map.Identity ? c.Sec(n) : map.Src(localStart + n) - map.Src(localStart);
                 // -reinit_filter 0: a source whose frame size/format changes mid-stream (window captures) must not
                 // rebuild the whole timeline graph; scale copes with the change, and pins the size before a crop
-                int k = c.AddInput($"-an -sn -dn -reinit_filter 0 -ss {F(ss)} -t {F(c.Sec(n) + 0.25)}", it.Src);
+                int k = c.AddInput($"-an -sn -dn -reinit_filter 0 -ss {F(ss)} -t {F(span + 0.25)}", it.Src);
                 head = $"[{k}:v]";
-                f.Add($"fps={c.Rate}:start_time=0");
-                f.Add($"tpad=stop_mode=clone:stop={n}");
-                f.Add($"trim=end_frame={n}");
-                if (crop.Length > 0) { f.Add($"scale={pr.Width}:{pr.Height}"); f.Add(crop); }
-                f.Add($"scale={g.DstW}:{g.DstH}:flags=bicubic");
-                f.Add("format=yuva420p");
-                f.Add("setsar=1");
+                if (!map.Identity) f.Add(SpeedSetpts(it, localStart, n));
+                string? interp = InterpFilter(c, it);
+                // a retimed piece samples the newest source frame at or before each output time (round=up); the
+                // speed-1 path keeps v1's sampling
+                string fps = map.Identity ? $"fps={c.Rate}:start_time=0" : $"fps={c.Rate}:start_time=0:round=up";
+                var frameExact = new[] { fps, $"tpad=stop_mode=clone:stop={n}", $"trim=end_frame={n}" };
+                if (interp == null) f.AddRange(frameExact);
+                if (anim)
+                {
+                    f.Add($"scale={pr.Width}:{pr.Height}");
+                    if (crop.Length > 0) f.Add(crop);
+                    if (interp != null) { f.Add(interp); f.AddRange(frameExact); }
+                    AnimTail(f, it, localStart, n);
+                }
+                else
+                {
+                    if (crop.Length > 0) { f.Add($"scale={pr.Width}:{pr.Height}"); f.Add(crop); }
+                    f.Add($"scale={g.DstW}:{g.DstH}:flags=bicubic");
+                    if (interp != null) { f.Add(interp); f.AddRange(frameExact); }   // interpolate the small picture
+                    f.Add("format=yuva420p");
+                    f.Add("setsar=1");
+                }
             }
             long abs = it.Sf + localStart;
+            string lbl;
+            if (it.Anim?.Op != null)
+            {
+                // animated opacity: the mask runs on piece-local frames, so it goes in before the timeline shift
+                string p0 = c.L("p");
+                c.Chains.Add(head + string.Join(",", f) + p0);
+                head = OpacityMask(c, it, p0, localStart, n);
+                f.Clear();
+            }
             f.Add($"setpts=PTS-STARTPTS+{abs}");
-            if (it.Opacity < 0.9995) f.Add($"lut=a='val*{F(it.Opacity)}'");
+            if (it.Anim?.Op == null && it.Opacity < 0.9995) f.Add($"lut=a='val*{F(it.Opacity)}'");
             double pieceA = c.Sec(abs), pieceB = c.Sec(abs + n), itA = c.Sec(it.Sf), itB = c.Sec(it.Ef);
             if (it.FadeIn > 0)
             {
@@ -653,7 +835,7 @@ namespace SpartaClips
                 double d = Math.Min(it.FadeOut, itB - itA);
                 if (pieceB > itB - d) f.Add($"fade=t=out:st={F(itB - d)}:d={F(d)}:alpha=1");
             }
-            string lbl = c.L("p");
+            lbl = c.L("p");
             c.Chains.Add(head + string.Join(",", f) + lbl);
             return lbl;
         }
@@ -712,25 +894,6 @@ namespace SpartaClips
             return outL;
         }
 
-        /// <summary>One sound source of an item: cut to the item, on the 48 kHz stereo clock, level, fades, delayed
-        /// to its timeline position.</summary>
-        private static string AudioSource(Ctx c, string path, double inPoint, ItemDef it, double vol, int channels, List<string> fades)
-        {
-            double len = c.Sec(it.N);
-            int k = c.AddInput($"-vn -sn -dn -ss {F(inPoint)} -t {F(len + 0.1)}", path);
-            var f = new List<string> { $"aresample={AudioRate}:async=1:min_hard_comp=0.01:first_pts=0" };
-            if (channels == 1) f.Add("pan=stereo|c0=c0|c1=c0");   // mono plays at full level on both sides (like the browser preview)
-            f.Add($"aformat=sample_fmts=fltp:sample_rates={AudioRate}:channel_layouts=stereo");
-            f.Add($"atrim=end_sample={(long)Math.Round(len * AudioRate)}");
-            if (Math.Abs(vol - 1) > 1e-4) f.Add($"volume={F(vol)}");
-            f.AddRange(fades);
-            long delay = (long)Math.Round(c.Sec(it.Sf) * AudioRate);
-            if (delay > 0) f.Add($"adelay=delays={delay}S:all=1");
-            string lbl = c.L("a");
-            c.Chains.Add($"[{k}:a]" + string.Join(",", f) + lbl);
-            return lbl;
-        }
-
         private static List<(long a, long b)> Subtract(List<(long a, long b)> ivs, long s, long e)
         {
             var r = new List<(long a, long b)>();
@@ -753,9 +916,8 @@ namespace SpartaClips
             string key = fi.FullName + "|" + fi.Length.ToString(Inv) + "|" + fi.LastWriteTimeUtc.Ticks.ToString(Inv);
             if (ProbeCache.TryGetValue(key, out var hit)) return hit;
 
-            string exe = !string.IsNullOrEmpty(FfprobePath) ? FfprobePath! : "ffprobe";
-            var psi = new ProcessStartInfo(exe,
-                "-v error -show_entries stream=index,codec_type,width,height,channels:stream_side_data:stream_disposition=attached_pic:format=duration -of json " + Q(path))
+            var psi = new ProcessStartInfo(FfprobeExe(),
+                "-v error -show_entries stream=index,codec_type,width,height,channels,r_frame_rate,avg_frame_rate:stream_side_data:stream_disposition=attached_pic:format=duration -of json " + Q(path))
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8,
@@ -786,6 +948,9 @@ namespace SpartaClips
                         info.HasVideo = true;
                         info.Width = (int)Num(s["width"], 0);
                         info.Height = (int)Num(s["height"], 0);
+                        info.Fps = Rational(Str(s["avg_frame_rate"]));
+                        if (info.Fps <= 0 || info.Fps > 1000) info.Fps = Rational(Str(s["r_frame_rate"]));
+                        if (info.Fps > 1000) info.Fps = 0;
                         double rot = 0;
                         if (s["side_data_list"] is JArray sdl)
                             foreach (var sd in sdl.OfType<JObject>())
@@ -806,6 +971,43 @@ namespace SpartaClips
             info.Duration = Num(jo["format"]?["duration"], 0);
             ProbeCache[key] = info;
             return info;
+        }
+
+        /// <summary>Container duration via ffprobe (any format, MKV included); 0 on failure.</summary>
+        private static double ProbeDuration(string path)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(FfprobeExe(), "-v error -show_entries format=duration -of csv=p=0 " + Q(path))
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                using var p = Process.Start(psi);
+                if (p == null) return 0;
+                var o = p.StandardOutput.ReadToEndAsync(); var e = p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(20000)) { KillQuietly(p); return 0; }
+                return double.TryParse(o.Result.Trim(), NumberStyles.Float, Inv, out double d) ? d : 0;
+            }
+            catch { return 0; }
+        }
+
+        private static double Rational(string? s)
+        {
+            if (string.IsNullOrEmpty(s)) return 0;
+            var parts = s.Split('/');
+            if (parts.Length == 2 && double.TryParse(parts[0], NumberStyles.Float, Inv, out double a) && double.TryParse(parts[1], NumberStyles.Float, Inv, out double b) && b > 0) return a / b;
+            return double.TryParse(s, NumberStyles.Float, Inv, out double v) ? v : 0;
+        }
+
+        private static string FfprobeExe() => !string.IsNullOrEmpty(FfprobePath) ? FfprobePath! : "ffprobe";
+
+        private static string FfmpegExe()
+        {
+            if (!string.IsNullOrEmpty(FfmpegPath)) return FfmpegPath!;
+            if (!string.IsNullOrEmpty(FfprobePath))
+            {
+                string cand = Path.Combine(Path.GetDirectoryName(FfprobePath!) ?? "", "ffmpeg.exe");
+                if (File.Exists(cand)) return cand;
+            }
+            return "ffmpeg";
         }
 
         // ───────────────────────────── helpers ─────────────────────────────
@@ -856,6 +1058,19 @@ namespace SpartaClips
         private static string F(double v) => (Math.Abs(v) < 5e-7 ? 0 : v).ToString("0.######", Inv);
 
         private static string Q(string s) => "\"" + s + "\"";
+
+        /// <summary>A file path as a filter option value: escaped for the option parser (\ ' :) and again for the
+        /// graph parser (\ ' [ ] , ;), so spaces, apostrophes and drive colons survive.</summary>
+        private static string FilterPath(string path)
+        {
+            static string Esc(string v, string chars)
+            {
+                var sb = new StringBuilder(v.Length + 8);
+                foreach (char ch in v) { if (chars.IndexOf(ch) >= 0) sb.Append('\\'); sb.Append(ch); }
+                return sb.ToString();
+            }
+            return Esc(Esc(path.Replace('\\', '/'), "\\':"), "\\'[],;");
+        }
 
         private static string SafeFull(string p) { try { return Path.GetFullPath(p); } catch { return p; } }
 
