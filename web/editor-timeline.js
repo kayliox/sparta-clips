@@ -223,6 +223,7 @@
   function onMove(e) {
     const { x, y } = local(e), d = tl.drag;
     if (!d) { hover(x, y, e); return; }
+    tl.canvas.style.cursor = d.kind === "trim" || d.kind === "fade" ? "ew-resize" : d.kind === "marquee" ? "default" : "grabbing";
     if (d.kind === "pan") { tl.x0 = d.x0 - (e.clientX - d.sx) / tl.pps; tl.y0 = d.y0 - (e.clientY - d.sy); clampScroll(); syncHeads(); tl.invalidate(); return; }
     if (d.kind === "scrub") { let t = Math.max(0, xToT(x)); const s = snapTo([t], snapPoints(new Set()).slice(2), e.altKey); tl.snapLine = s ? s.t : null; if (s) t = s.t; E.pv.seek(E.snapFrame(t)); edgeScroll(x); return; }
     if (Math.abs(x - d.sx) > 2 || (d.sy != null && Math.abs(y - d.sy) > 3)) d.moved = true;
@@ -317,6 +318,7 @@
 
   async function onUp(e) {
     const d = tl.drag; tl.drag = null; tl.snapLine = null; hideTip();
+    { const p = local(e); hover(p.x, p.y, e); }   // back to the hover cursor (hand / arrow) after a drag
     try { tl.canvas.releasePointerCapture(e.pointerId); } catch {}
     if (!d) return;
     tl.invalidate();
@@ -383,7 +385,7 @@
     else if (h.kind === "trim") cur = "ew-resize";
     else if (h.kind === "fade" || h.kind === "kf" || h.kind === "marker") cur = "pointer";
     else if (h.kind === "item") cur = locked(h.it) ? "not-allowed" : "grab";
-    else if (h.kind === "ruler") cur = "text";
+    else if (h.kind === "ruler") cur = "pointer";
     tl.canvas.style.cursor = cur;
     const key = h.kind + ":" + (h.it ? h.it.id : h.m ? h.m.id : "") + ":" + (h.edge || h.side || (h.k ? h.k.t : ""));
     if (tl.hoverKey !== key) { tl.hoverKey = key; tl.hover = h; tl.invalidate(); }

@@ -36,7 +36,7 @@ body{--ed-h:28px;--ed-h-top:32px;--ed-h-mini:26px}   /* the editor's size scale 
 .ed-tsep{width:1px;height:20px;background:var(--line-2);margin:0 .2rem}
 .ed-tg{display:flex;align-items:center;gap:2px}
 .ed-proj{display:flex;align-items:center;gap:.45rem;padding-left:.2rem}
-.ed-name-wrap{position:relative;display:inline-flex;align-items:center;cursor:text}
+.ed-name-wrap{position:relative;display:inline-flex;align-items:center}
 .ed-name{height:var(--ed-h-top);box-sizing:border-box;background:transparent;border:1px solid transparent;border-radius:var(--r-sm);color:var(--text);
   font:600 .95rem var(--font);padding:0 24px 0 .55rem;width:160px;max-width:260px;text-overflow:ellipsis;transition:border-color var(--transition),background var(--transition)}
 .ed-name-measure{position:absolute;left:0;top:0;visibility:hidden;white-space:pre;font:600 .95rem var(--font);pointer-events:none}
@@ -146,7 +146,7 @@ body.ed-resizing-col .ed-root,body.ed-resizing-row .ed-root{user-select:none}
 .ed-empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.4rem;pointer-events:none;text-align:center;padding:2rem}
 .ed-empty-t{font-size:1.1rem;font-weight:700}
 .ed-empty-s{font-size:var(--text-sm);color:var(--text-2);max-width:360px;line-height:1.5}
-.ed-box{position:absolute;outline:1.5px solid rgba(255,255,255,.95);box-shadow:0 0 0 1px rgba(0,0,0,.5);cursor:move}
+.ed-box{position:absolute;outline:1.5px solid rgba(255,255,255,.95);box-shadow:0 0 0 1px rgba(0,0,0,.5);cursor:grab}
 .ed-box.crop{outline-color:var(--amber)}
 .ed-box.auto{outline:1.5px dashed rgba(255,255,255,.7);cursor:grab}
 .ed-box-hint{position:absolute;left:50%;top:8px;transform:translateX(-50%);height:20px;box-sizing:border-box;display:inline-flex;align-items:center;font-size:.66rem;line-height:1.25;background:rgba(0,0,0,.7);padding:0 8px;border-radius:10px;white-space:nowrap;pointer-events:none}
@@ -377,3 +377,19 @@ body.ed-resizing-col .ed-root,body.ed-resizing-row .ed-root{user-select:none}
 
 /* editor view: the page itself should not scroll */
 body.editor-view #view-editor{overflow:hidden}
+
+/* Cursors (user, 2026-12-18): never the text I-beam on labels or controls. Arrow by default, a hand on everything
+   you can click or drag, the I-beam only in fields you type into. Zero-specificity :where() so every specific rule
+   above (move / grab / resize handles / splitters) still wins. */
+:where(.ed-root, .ed-root *, .ed-menu, .ed-menu *, .ed-modal-ov, .ed-modal-ov *, .ed-queue, .ed-queue *){cursor:default}
+:where(.ed-root, .ed-menu, .ed-modal-ov, .ed-queue) :where(button, [role=button], [role=menuitem], [role=tab], select, summary, label, a,
+  [data-tool], [data-act], [data-v], [data-size], [data-i], .toggle, .seg-btn, .share-opt,
+  input[type=checkbox], input[type=radio], input[type=range], input[type=color]){cursor:pointer}
+:where(.ed-root, .ed-menu, .ed-modal-ov, .ed-queue) :where(button:disabled, select:disabled, input:disabled, [aria-disabled=true]){cursor:not-allowed}
+:where(.ed-root, .ed-modal-ov, .ed-queue) :where(input:not([type]), input[type=text], input[type=number], input[type=search], textarea, [contenteditable=true]),
+:where(.ed-inline){cursor:text}
+/* the project name is click-to-rename: a hand until it is being edited */
+.ed-name-wrap{cursor:pointer}
+.ed-name:not(:focus){cursor:pointer}
+.ed-name:focus{cursor:text}
+.ed-box:active,.ed-box.auto:active{cursor:grabbing}
