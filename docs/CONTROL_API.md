@@ -62,6 +62,41 @@ A library clip goes on the timeline with
 `{"op": "add_item", "item": {"clip": "<name from list_clips>", "track": "v1", "start": 0}}`.
 The app fills in the path, length, size and sidecars.
 
+### Effects through the API
+
+Effects are ops and item fields like everything else (docs/EDITOR_OPS.md,
+"Effects"), so one `apply_ops` call can add several and one undo takes them all
+back. A few examples:
+
+```jsonc
+// a zoom punch and a flash on clip i1, a cinematic look, and the clip pops in
+{ "ops": [
+  { "op": "update_item", "id": "i1", "set": {
+      "fx": [ { "type": "punch", "t": 2.4, "dur": 0.6, "amount": 0.2 }, { "type": "flash", "t": 5.0, "dur": 0.35 } ],
+      "anim": { "in": { "type": "pop", "dur": 0.4 } } } },
+  { "op": "set_look", "id": "i1", "look": "cinematic" } ], "label": "Hype the kill" }
+
+// stop on the kill for 1.5 s, then a lower third and an arrow pointing at it
+{ "ops": [
+  { "op": "freeze_frame", "id": "i1", "t": 4.0, "hold": 1.5 },
+  { "op": "add_lower_third", "title": "Kymo", "sub": "Triple kill", "start": 4.0, "dur": 3 },
+  { "op": "add_item", "item": { "type": "shape", "track": "v3", "start": 4.0, "dur": 1.5,
+      "box": { "x": 0.3, "y": 0.42, "w": 0.4, "h": 0.16 }, "shape": { "kind": "arrow", "draw": { "on": true, "dur": 0.5 } } } } ] }
+
+// hide a name in the corner for the whole clip, and a kill counter that goes up at each marker
+{ "ops": [
+  { "op": "add_item", "item": { "type": "region", "track": "v4", "start": 0, "dur": 12,
+      "box": { "x": 0.02, "y": 0.85, "w": 0.25, "h": 0.1 }, "region": { "mode": "pixelate", "amount": 30 } } },
+  { "op": "add_item", "item": { "type": "text", "track": "v5", "start": 0, "dur": 12,
+      "box": { "x": 0.62, "y": 0.04, "w": 0.34, "h": 0.12 },
+      "text": { "value": "Kills: {n}", "align": "right", "counter": { "on": true, "mode": "markers" } } } },
+  { "op": "set_transition", "id": "i2", "type": "glitch", "dur": 0.5 } ] }
+```
+
+The tracks named in `track` must exist (`add_track` first if needed). A bad
+value (an unknown look or animation, a camera effect on a text) rejects the
+whole batch with an error that names it.
+
 ## Security
 
 - **Off by default.** Nothing listens until the user turns the switch on.

@@ -48,8 +48,8 @@ Apply result:
 
 | Field | Items | Meaning |
 |---|---|---|
-| `id`, `track`, `type` | all | `type`: video, image, text, audio |
-| `src` | video, image, audio | absolute path; `clip` (a library clip name) is turned into `src` before the op runs |
+| `id`, `track`, `type` | all | `type`: video, image, text, shape, region, audio |
+| `src` | video, image, audio | absolute path; `clip` (a library clip name) is turned into `src` before the op runs. Text, shape and region items have none |
 | `start`, `dur` | all | timeline position and length |
 | `in` | video, audio | where in the source the item starts |
 | `srcDur`, `srcW`, `srcH`, `srcFps`, `hasAudio` | video, image, audio | filled in from ffprobe when the item is added |
@@ -65,9 +65,19 @@ Apply result:
 | `trans` | visual | transition INTO this item `{type, dur}`; the item overlaps the previous one by `dur` |
 | `audio` | video | `{game|mic|chat: {on, vol, path}}`; mic/chat paths are the clip's sidecars |
 | `vol`, `duck` | audio | `duck: {on, by: ["mic","chat","game"], db, attack, release}` |
-| `text` | text | `{value, font, size, bold, italic, color, align, valign, lineHeight, outline: {on,color,width}, shadow: {on,color,blur,x,y,opacity}, bg: {on,color,opacity,pad,radius}}`; `size` = fraction of the canvas short side |
+| `text` | text | `{value, font, size, bold, italic, color, align, valign, lineHeight, outline: {on,color,width}, shadow: {on,color,blur,x,y,opacity}, bg: {on,color,opacity,pad,radius}}`; `size` = fraction of the canvas short side. Lower third: `sub`, `subSize`, `subColor`, `accent`. Counter: `counter: {on, mode: "markers"|"keys", from, step, decimals, keys: [{t, v, ease}]}` with `{n}` in `value` |
+| `anim` | visual except region | `{in: {type, dur, ease}, out: {...}}`; types fade, pop, scale, slideleft, slideright, slideup, slidedown, bounce, typewriter (text only); ease linear, in, out, inout; dur 0.05 to 10 |
+| `fx` | video, image | camera effects `[{type: "shake"|"punch"|"flash", t, dur, amount, speed?, color?}]`, item-local `t` |
+| `color` | video, image | `{look, brightness, contrast, saturation, warmth, vignette}`; look vivid, cinematic, warm, cold, bw or custom |
+| `hold` | video | `true` = freeze frame: the frame at `in` for the whole length, no sound |
+| `shape` | shape | `{kind: "rect"|"ellipse"|"line"|"arrow", stroke: {on,color,width}, fill: {on,color,opacity}, radius, line: {x1,y1,x2,y2}, head, draw: {on,dur}}` |
+| `region` | region | `{mode: "blur"|"pixelate", amount}`, amount 1 to 200 (pixels of a 1080p picture); blurs or pixelates what is below it inside its `box` |
 
 Eases: `linear`, `in`, `out`, `inout`, `hold`.
+
+The effects fields are described in full in docs/EDITOR_PROJECT.md, "Effects".
+Bad values (an unknown type, look, shape or mode, a typewriter on a clip, a
+camera effect or colour on text, a transition on a region) reject the batch.
 
 Caption cue (inside a captions track): `{id, start, dur, text, words?: [{t, d, w}]}`
 (word times are cue-local). Caption track style: `{font, size, color, bold,
@@ -90,14 +100,14 @@ Each op is an object with `"op"` plus its fields.
 
 | Op | Fields | Notes |
 |---|---|---|
-| `add_item` | `item: {type, clip or src, track?, start, dur?, in?, …}` | missing fields get defaults; video gets its mic/chat sidecars; `dur` is cut to the source length |
+| `add_item` | `item: {type, clip or src, track?, start, dur?, in?, …}` | missing fields get defaults; video gets its mic/chat sidecars; `dur` is cut to the source length. Text, shape and region need no source (default length 4 s); a shape gets the default look of its kind, a region `{mode: "blur", amount: 18}` |
 | `update_item` | `id`, `set: {…}` | deep merge; `null` removes a field. `crop`, `box`, `ramp`, `words`, `pos` are replaced whole |
 | `move_item` | `id`, `start?`, `track?` | |
 | `trim_item` | `id`, `edge: "start"|"end"`, `t` | timeline time of the new edge; keeps the source in sync (also with speed ramps) and shifts keyframes |
-| `split_item` | `id`, `t` | the right half gets a new id; caption words go to their half |
+| `split_item` | `id`, `t` | the right half gets a new id; caption words go to their half. Camera effects go to the half they play in; the left half keeps the in animation, the right half the out animation; a marker counter's right half starts where the left half ended |
 | `delete_items` | `ids` | items or caption cues |
 | `duplicate_items` | `ids`, `offset?`, `track?` | default offset = right after the group |
-| `set_transition` | `id`, `type`, `dur` | 15 types: fade, fadeblack, fadewhite, wipeleft, wiperight, wipeup, wipedown, slideleft, slideright, slideup, slidedown, circleopen, circleclose, dissolve, zoomin. `none` removes it and puts the item back on the cut |
+| `set_transition` | `id`, `type`, `dur` | 18 types: fade, fadeblack, fadewhite, wipeleft, wiperight, wipeup, wipedown, slideleft, slideright, slideup, slidedown, circleopen, circleclose, dissolve, zoomin, flash, glitch, whippan. `none` removes it and puts the item back on the cut. Not on regions |
 | `layout` | `ids`, `preset`, `variant?` | full, left, right, top, bottom, side, stack, grid, pip-tl, pip-tr, pip-bl, pip-br, center. With `variant: "phone"` only the phone box changes |
 
 ### Canvas and project
@@ -121,6 +131,30 @@ Each op is an object with `"op"` plus its fields.
 |---|---|---|
 | `set_keyframe` | `id`, `prop: "box"|"crop"|"opacity"`, `t`, `value?`, `ease?` | `t` is item-local. Without `value` the current value is keyed. A key at the same time is replaced |
 | `delete_keyframe` | `id`, `prop`, `t?` | without `t` all keys of that property go |
+
+### Effects
+
+| Op | Fields | Notes |
+|---|---|---|
+| `freeze_frame` | `id`, `t`, `hold?`, `ripple?` | stops a video clip on the frame at timeline time `t` for `hold` seconds (0.1 to 60, default 2), then it plays on from the same frame. The clip is split at `t` and a frozen copy (`hold: true`, no sound) goes between the halves. `ripple: "track"` (default) moves the later items of the track by `hold`; `"all"` moves every later item, marker and caption cue. Label "Freeze frame" |
+| `add_lower_third` | `title?`, `sub?`, `accent?`, `color?`, `text?`, `start?`, `dur?`, `track?`, `box?` | a text item in the lower-third style: bottom left, dark rounded box, accent bar, second line, slides in and fades out. `text` overrides any style field. Label "Add lower third" |
+| `set_look` | `id` or `ids`, `look` | writes the look's colour values into `color` (vivid, cinematic, warm, cold, bw); `none` removes the colour. Video and image only |
+
+Everything else is plain fields set with `add_item` / `update_item`: `anim`,
+`fx`, `color`, `shape`, `region`, the text's lower-third and counter fields.
+Examples:
+
+```jsonc
+[
+  { "op": "add_item", "item": { "type": "shape", "track": "v2", "start": 3, "dur": 3, "shape": { "kind": "arrow", "draw": { "on": true } } } },
+  { "op": "add_item", "item": { "type": "region", "track": "v3", "start": 0, "dur": 8, "box": { "x": 0.02, "y": 0.8, "w": 0.3, "h": 0.15 }, "region": { "mode": "pixelate", "amount": 30 } } },
+  { "op": "update_item", "id": "i1", "set": { "fx": [ { "type": "punch", "t": 2.4, "dur": 0.6, "amount": 0.2 } ], "anim": { "in": { "type": "pop", "dur": 0.4 } } } },
+  { "op": "set_look", "id": "i1", "look": "cinematic" },
+  { "op": "freeze_frame", "id": "i1", "t": 4.0, "hold": 1.5 },
+  { "op": "add_lower_third", "title": "Kymo", "sub": "Triple kill", "start": 1, "dur": 4 },
+  { "op": "add_item", "item": { "type": "text", "track": "v4", "start": 0, "dur": 20, "text": { "value": "Kills: {n}", "counter": { "on": true, "mode": "markers" } } } }
+]
+```
 
 ### Phone version
 

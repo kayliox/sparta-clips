@@ -95,9 +95,11 @@ Rules:
   the WAV is second 0 of the video file. A missing file or `on: false` = silent.
 - A source without an audio stream must not break the render (`game` is then
   simply silent).
-- Text items are NOT drawn by the engine. The editor draws each text item to a
-  transparent full-canvas PNG and sends it as an `image` item with `box` =
-  `{0,0,1,1}` and `fit` = `fill` (EditorEngineProject does this). Text sizes in
+- Text and shape items are NOT drawn by the engine. The editor draws each one
+  to a transparent PNG the size of its box (in output pixels) and sends it as an
+  `image` item with its own `box` and `fit` = `fill` (EditorEngineProject does
+  this). A text or shape that changes over time (a counter, a typewriter, a
+  shape that draws on) becomes a picture sequence, see Effects. Text sizes in
   the editor are fractions of the canvas SHORT side, so a text drawn for the
   main canvas and for a phone variant has the same relative size.
 - Captions are the exception: a `captions` track is burned in by the engine (see
@@ -198,6 +200,185 @@ Types (same names and looks as ffmpeg's `xfade`):
 `fade`, `fadeblack`, `fadewhite`, `wipeleft`, `wiperight`, `wipeup`, `wipedown`,
 `slideleft`, `slideright`, `slideup`, `slidedown`, `circleopen`, `circleclose`,
 `dissolve`, `zoomin`.
+
+Three more are built by the engine itself (EditorRender.Effects.cs; the preview
+in web/editor-preview.js draws the same):
+
+| Type | Look (p = 0..1 over the transition) |
+|---|---|
+| `flash` | A until p = 0.5, then B; a white layer on top with alpha 1 - abs(1 - 2p) (full white in the middle) |
+| `glitch` | the picture cut into 14 horizontal slices (rows rounded to even pixels); g = 1 - abs(1 - 2p); per time step (12 over the transition) each slice jumps sideways by round(0.09 * width * g * rnd(i, s)) with wrap-around, and shows B once p > 0.5 + 0.35 * g * rnd(i + 31, s). `rnd(a, b)` = 2 * fract(sin(12.9898a + 78.233b) * 43758.5453) - 1 |
+| `whippan` | A and B side by side, the view sliding from A to B with the `inout` curve; a horizontal blur (sigma 2 % of the width) that peaks halfway (sin(pi * p)) |
+
+A transition runs inside the union of the two pictures' areas (for a moving
+picture: the union over its whole life), not the whole canvas, so letterboxed
+clips keep their bars. Progress counts whole frames: frame k of an n-frame
+transition shows p = k / n. A range render that starts inside a transition
+keeps its real progress (the cut-off frames are added in front and dropped).
+
+## Effects
+
+The effects pack: item animations, camera effects and colour on clips, freeze
+frames, lower thirds, counters, shapes and blur / pixelate regions. The maths is
+in Services/Editor/EditorEffects.cs and, line for line, in web/editor-core.js
+(`E.fx`), so the preview and the export agree. Everything is plain project data,
+changed by ops (docs/EDITOR_OPS.md) and undone like any other edit.
+
+### Animation in and out (`anim`)
+
+```jsonc
+"anim": {
+  "in":  { "type": "pop",  "dur": 0.4, "ease": "out" },
+  "out": { "type": "fade", "dur": 0.3, "ease": "out" }
+}
+```
+
+On any visual item except regions. Types: `fade`, `pop`, `scale`, `slideleft`,
+`slideright`, `slideup`, `slidedown`, `bounce`, and `typewriter` (text only).
+`dur` 0.05 .. 10 s (default 0.5); `ease` one of `linear`, `in`, `out`
+(default), `inout`. If in + out are longer than the item, both shrink in
+proportion. The out animation is the in animation played backwards, over the
+item's last `dur` seconds.
+
+With u = 0..1 through the animation and e = ease(u):
+
+| Type | Effect |
+|---|---|
+| `fade` | alpha * e |
+| `scale` | scale e about the box centre, alpha * min(1, 4e) |
+| `pop` | scale 0.5 + 0.5 * backOut(e) (overshoots a little), alpha * min(1, 3e) |
+| `slideleft` / `slideright` / `slideup` / `slidedown` | comes in from 0.3 of the canvas to the right / left / below / above, alpha * e |
+| `bounce` | drops in from 0.4 of the canvas above with a bounce (bounceOut(u)), alpha * min(1, 5u) |
+| `typewriter` | shows the first floor(n * e) characters of the text (line breaks do not count) |
+
+Animations add to the item's fades, opacity and keyframes; they change the box
+(scale, offset) the picture is placed in.
+
+### Camera effects on a clip (`fx`)
+
+```jsonc
+"fx": [
+  { "type": "shake", "t": 1.2, "dur": 1.0, "amount": 0.5, "speed": 8 },
+  { "type": "punch", "t": 3.0, "dur": 0.6, "amount": 0.15 },
+  { "type": "flash", "t": 4.5, "dur": 0.35, "amount": 1, "color": "#ffffff" }
+]
+```
+
+On video and image items. `t` is item-local (it may be negative after a trim:
+the effect keeps its place in the picture). `amount` 0..1.
+
+- `shake`: the crop zooms in by 1 + 2.2a and moves by a smooth noise (three
+  sines) times a, with a = 0.04 * amount, eased in and out over the first and
+  last sixth. `speed` (0.5 .. 30, default 8) is how fast it shakes.
+- `punch` (zoom punch): the crop zooms in by 1 + amount, quickly (first 20 %,
+  `out` curve), then back (`inout`).
+- `flash`: the picture is mixed towards `color`: up in the first 12 %, then down
+  as (1 - u')². Only the item's own picture flashes (its alpha is kept).
+
+Trimming the start moves the effects with the picture; splitting gives each half
+the effects in its time; an effect wholly before 0 or after the end is dropped.
+
+### Colour (`color`)
+
+```jsonc
+"color": { "look": "cinematic", "brightness": -0.03, "contrast": 1.18, "saturation": 0.82, "warmth": 0.18, "vignette": 0.35 }
+```
+
+On video and image items. `brightness` -1..1 (0), `contrast` 0..2 (1),
+`saturation` 0..2 (1), `warmth` -1..1 (0), `vignette` 0..1 (0). `look` is a
+label only: `vivid`, `cinematic`, `warm`, `cold`, `bw` or `custom`; the numbers
+are what is drawn (the `set_look` op writes them).
+
+| Look | brightness | contrast | saturation | warmth | vignette |
+|---|---|---|---|---|---|
+| `vivid` | 0.02 | 1.12 | 1.4 | 0.05 | 0 |
+| `cinematic` | -0.03 | 1.18 | 0.82 | 0.18 | 0.35 |
+| `warm` | 0.02 | 1.04 | 1.08 | 0.55 | 0.1 |
+| `cold` | 0 | 1.06 | 0.92 | -0.55 | 0.1 |
+| `bw` | 0 | 1.12 | 0 | 0 | 0.2 |
+
+The order, on sRGB values 0..1:
+
+1. per channel: v' = v * slope + intercept with slope = contrast * gain and
+   intercept = (0.5 - 0.5 * contrast + 0.35 * brightness) * gain, where gain =
+   1 + 0.18 * warmth for red, 1 - 0.18 * warmth for blue, 1 for green;
+2. saturation around the BT.709 luma (0.2126, 0.7152, 0.0722);
+3. vignette: multiply by 1 - 0.9 * vignette * smoothstep(0.3, 1, d), d = 0 in
+   the centre of the picture and 1 in its corners (elliptical, follows the
+   picture's shape).
+
+### Freeze frame (`hold`)
+
+A video item with `"hold": true` shows the single frame at its `in` for its
+whole length: no sound, no speed, any length. The `freeze_frame` op makes one by
+splitting the clip at a time and putting the frozen frame between the halves.
+
+### Text: lower third and counter
+
+Text items take a second line and an accent bar (a lower third):
+
+```jsonc
+"text": { "value": "Kymo", "sub": "Triple kill", "subSize": 0.034, "subColor": "#d9d9de", "accent": "#ff3b30", ... }
+```
+
+`sub` is drawn under the main text at `subSize` (fraction of the canvas short
+side, default 0.55 * `size`) in `subColor`; `accent` draws a bar of that colour
+on the left of the text. The `add_lower_third` op makes the usual style: bottom
+left, dark rounded box, accent bar, slides in from the left and fades out.
+
+A counter puts a number into the text:
+
+```jsonc
+"text": { "value": "Kills: {n}", "counter": { "on": true, "mode": "markers", "from": 0, "step": 1, "decimals": 0 } }
+"counter": { "on": true, "mode": "keys", "keys": [ { "t": 0, "v": 0, "ease": "linear" }, { "t": 3, "v": 2500 } ], "decimals": 0 }
+```
+
+- `markers`: the value is `from + step * n`, n = the project markers from the
+  item's start up to now. Splitting the item carries the value on (the right
+  half's `from` grows by the markers in the left half).
+- `keys`: the value runs from key to key, item-local `t`; the leaving key's
+  `ease` shapes the run (`hold` jumps).
+- `{n}` marks where the number goes (else it is added after the text);
+  `decimals` 0..3.
+
+### Shapes (`type: "shape"`)
+
+```jsonc
+{ "type": "shape", "track": "v2", "start": 2, "dur": 4, "box": { "x": 0.3, "y": 0.42, "w": 0.4, "h": 0.16 }, "fit": "fill",
+  "shape": { "kind": "arrow",
+             "stroke": { "on": true, "color": "#ff3b30", "width": 0.008 },
+             "fill": { "on": false, "color": "#ff3b30", "opacity": 0.35 },
+             "radius": 0.2,                                         // rect: corner radius, fraction of the short side of the box
+             "line": { "x1": 0.05, "y1": 0.5, "x2": 0.95, "y2": 0.5 },   // line / arrow: ends, fractions of the box
+             "head": 0.035,                                         // arrow head size, fraction of the canvas short side
+             "draw": { "on": true, "dur": 0.6 } } }
+```
+
+`kind`: `rect`, `ellipse`, `line`, `arrow`. `stroke.width` is a fraction of the
+canvas short side. `draw.on` draws the outline in over `draw.dur` seconds
+(`inout` curve) from the item's start; the fill fades in with it. Shapes take
+box / opacity keyframes, fades and animations like any visual item.
+
+### Blur or pixelate a region (`type: "region"`)
+
+```jsonc
+{ "type": "region", "track": "v3", "start": 5, "dur": 3, "box": { "x": 0.05, "y": 0.05, "w": 0.25, "h": 0.2 },
+  "region": { "mode": "pixelate", "amount": 24 } }
+```
+
+A region has no picture of its own: it blurs (`blur`, gaussian sigma =
+`amount * canvas height / 1080`) or pixelates (`pixelate`, square blocks of
+max(2, round(amount * canvas height / 1080 / 2) * 2) pixels on the canvas grid)
+everything drawn below it (lower tracks, earlier items) inside its box. `amount`
+1..200. The box takes keyframes to follow something that moves. Regions have no
+fades, animation, colour or transition.
+
+### Pictures over time (`seq`, engine input)
+
+EditorEngineProject turns a text or shape that changes into an `image` item with
+`seq: [{t, src}]`: item-local times at which the picture changes (sampled every
+output frame, equal neighbours merged, at most 1200 pictures). The engine shows
+each picture from its `t` until the next one.
 
 ## Audio items (on audio tracks)
 
