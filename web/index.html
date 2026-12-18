@@ -373,6 +373,11 @@
         <div class="share-qcol"><span class="share-lbl">Size</span><div class="share-seg" id="shareTier"></div></div>
         <div class="share-qcol"><span class="share-lbl">FPS</span><div class="share-seg" id="shareFps"></div></div>
       </div>
+      <div class="share-row share-tracks" id="shareTracks" hidden>
+        <span class="share-lbl">Audio</span>
+        <label class="track-sw" id="shareMicSw"><button class="toggle" role="switch" aria-checked="true" aria-label="Include microphone"></button>Microphone</label>
+        <label class="track-sw" id="shareChatSw"><button class="toggle" role="switch" aria-checked="true" aria-label="Include chat"></button>Chat</label>
+      </div>
       <div class="share-drag busy" id="shareDragBox">
         <div class="share-drag-ic"><svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="m7 9 5 5 5-5"/><rect x="4" y="17" width="16" height="4" rx="1.5"/></svg></div>
         <div class="share-drag-txt" id="shareDragTxt">Preparing clip…</div>
@@ -446,6 +451,11 @@
               </div>
             </div>
             <div class="clip-tl-row"><span id="clipMicTlIn">0:00</span><button class="gal-btn danger" id="clipMicDelBtn">Delete mic track</button><span id="clipMicTlOut">0:00</span></div>
+          </div>
+          <div class="clip-restore" id="clipRestoreRow" hidden>
+            <span class="clip-restore-txt" id="clipRestoreTxt">Removed tracks can be brought back.</span>
+            <button class="gal-btn" id="clipChatRestoreBtn" hidden><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>Restore chat track</button>
+            <button class="gal-btn" id="clipMicRestoreBtn" hidden><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>Restore mic track</button>
           </div>
           <div class="clip-vol">
             <div class="clip-vol-row" id="clipChatVolRow" hidden><span class="clip-vol-name">Chat volume</span><b class="clip-vol-val" id="clipChatVolVal">100%</b><input type="range" id="clipChatVol" min="0" max="200" step="5" value="100" aria-label="Chat track volume"><button class="clip-mute" id="clipChatMute" aria-pressed="false" title="Mute chat track" aria-label="Mute chat track"><svg class="ico-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path></svg><svg class="ico-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg></button></div>

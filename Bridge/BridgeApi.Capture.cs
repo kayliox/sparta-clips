@@ -298,7 +298,9 @@ namespace SpartaClips
         }
         public void DeleteMic(string name)             { Task.Run(() => { try { ClipLibrary.DeleteMic(name); } catch { } }); }
         public void DeleteChat(string name)            { Task.Run(() => { try { ClipLibrary.DeleteChat(name); } catch { } }); }
-        public void RenameClip(string oldName, string newName) { Task.Run(() => { try { ClipLibrary.Rename(oldName, newName); } catch (Exception ex) { DiagLog.Line("CLIP", "rename err: " + ex.Message); Toast("Rename failed", "Couldn't rename this clip — it may be open in another app."); } }); }
+        public void RestoreMic(string name)            { Task.Run(() => { bool ok = false; try { ok = ClipLibrary.RestoreMic(name); } catch { } PostToWeb("window.onTrackRestored && window.onTrackRestored(" + JsonConvert.SerializeObject(name) + ",'mic'," + (ok ? "true" : "false") + ")"); }); }
+        public void RestoreChat(string name)           { Task.Run(() => { bool ok = false; try { ok = ClipLibrary.RestoreChat(name); } catch { } PostToWeb("window.onTrackRestored && window.onTrackRestored(" + JsonConvert.SerializeObject(name) + ",'chat'," + (ok ? "true" : "false") + ")"); }); }
+        public void RenameClip(string oldName, string newName) { Task.Run(() => { try { if (!ClipLibrary.Rename(oldName, newName)) Toast("Rename failed", "Couldn't rename this clip. The name may be taken or the file is in use."); } catch (Exception ex) { DiagLog.Line("CLIP", "rename err: " + ex.Message); Toast("Rename failed", "Couldn't rename this clip — it may be open in another app."); } }); }
         public void OpenClipsFolder()                  { try { ClipLibrary.OpenFolder(); } catch { } }
         public void RevealClip(string name)            { try { ClipLibrary.Reveal(name); } catch { } }
         public string GetClipsDir()                    { try { return ClipRecorder.PeekClipsDir; } catch { return ""; } }   // Peek: no CreateDirectory on the UI thread (dead SMB path = pump stall)
@@ -466,10 +468,11 @@ namespace SpartaClips
                 bool ok = false;
                 ComposeDto o0; try { o0 = JsonConvert.DeserializeObject<ComposeDto>(optsJson) ?? new ComposeDto(); } catch { o0 = new ComposeDto(); }
                 bool gif = string.Equals(format, "gif", StringComparison.OrdinalIgnoreCase);
-                if (!gif && !outPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)) outPath += ".mp4";
+                string cont = ClipExport.Container(o0.container), ext = "." + cont;
+                if (!gif && !outPath.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) outPath += ext;
                 if (gif && !outPath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase)) outPath += ".gif";
                 // before: no progress at all — a 13-minute export sat for ~8 min behind one "Exporting…" toast.
-                using var _job = JobProgress(o0.vidOut - o0.vidIn, gif ? "Exporting GIF" : "Exporting MP4");   // GIF: the palette pass reports no time (pill shimmers), the render pass fills 0..99%
+                using var _job = JobProgress(o0.vidOut - o0.vidIn, gif ? "Exporting GIF" : "Exporting " + cont.ToUpperInvariant() + (ClipExport.IsHevc(o0.codec) ? " (HEVC)" : ""));   // GIF: the palette pass reports no time (pill shimmers), the render pass fills 0..99%
                 try
                 {
                     var o = o0;
@@ -482,11 +485,12 @@ namespace SpartaClips
                         {
                             string mic = ClipRecorder.MicSidecar(src); if (!System.IO.File.Exists(mic)) mic = "";
                             string chat = ClipRecorder.ChatSidecar(src); if (!System.IO.File.Exists(chat)) chat = "";
-                            if (!outPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)) outPath += ".mp4";
                             using var _uw = ClipFfmpeg.UserWaiting();
+                            string venc = await ClipExport.VideoArgsAsync(src, o.codec, o.height, o.fps, cont);
+                            DiagLog.Line("EXPORT", $"{cont} {o.codec} h={o.height} fps={o.fps} mic={o.micOn} chat={o.chatOn} -> {venc}");
                             ok = await ClipFfmpeg.ComposeAsync(src, mic.Length > 0 ? mic : null, chat.Length > 0 ? chat : null,
                                 o.vidIn, o.vidOut, o.vidVol, o.micOn, o.micIn, o.micOut, o.micOffset, o.micVol,
-                                o.chatOn, o.chatIn, o.chatOut, o.chatOffset, o.chatVol, outPath);
+                                o.chatOn, o.chatIn, o.chatOut, o.chatOffset, o.chatVol, outPath, venc);
                         }
                     }
                 }
@@ -582,6 +586,11 @@ namespace SpartaClips
             public double chatVol { get; set; } = 1;
             public int gifFps { get; set; }    // GIF export only
             public int gifWidth { get; set; }
+            // Video export options (Export dialog). Empty / 0 = match the source.
+            public string container { get; set; } = "mp4";   // mp4 | mov | mkv
+            public string codec { get; set; } = "h264";      // h264 | hevc
+            public int height { get; set; }                  // output height in pixels (aspect kept); 0 = source
+            public int fps { get; set; }                     // output frame rate; 0 = source
         }
     }
 }

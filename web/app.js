@@ -93,6 +93,8 @@
     ensureScrubProxy: (n)          => call(b => b.EnsureScrubProxy(String(n))),
       deleteMic:        (n)          => call(b => b.DeleteMic(String(n))),
       deleteChat:       (n)          => call(b => b.DeleteChat(String(n))),
+    restoreMic:       (n)          => call(b => b.RestoreMic(String(n))),
+    restoreChat:      (n)          => call(b => b.RestoreChat(String(n))),
       renameClip:       (o, n)       => call(b => b.RenameClip(String(o), String(n))),
       openClipsFolder:  ()           => call(b => b.OpenClipsFolder()),
       revealClip:       (n)          => call(b => b.RevealClip(String(n))),
@@ -1550,13 +1552,29 @@
   }
   // The share honors the editor's track mix exactly like "Create clip" (mute / volume / track trims). Shared from a
   // gallery card without the editor open → the saved mic/chat mute choices, everything else at 100%.
+  let _shareInc = null;   // {mic, chat} picked in the share sheet (null = follow the editor / saved mute state)
   function shareMix(name) {
+    const inc = _shareInc;
     if (name && name === _clipName) return {
       vidVol: _vidVol / 100,
-      micOn: micActive(), micIn: Math.max(0, _micTlStart - _micBase), micOut: Math.max(0, _micTlEnd - _micBase), micOffset: _micTlStart, micVol: _micVol / 100,
-      chatOn: chatActive(), chatIn: Math.max(0, _chatTlStart - _chatBase), chatOut: Math.max(0, _chatTlEnd - _chatBase), chatOffset: _chatTlStart, chatVol: _chatVol / 100,
+      micOn: inc ? (inc.mic && _hasMic && _micReadable) : micActive(), micIn: Math.max(0, _micTlStart - _micBase), micOut: Math.max(0, _micTlEnd - _micBase), micOffset: _micTlStart, micVol: _micVol / 100,
+      chatOn: inc ? (inc.chat && _hasChat && _chatReadable) : chatActive(), chatIn: Math.max(0, _chatTlStart - _chatBase), chatOut: Math.max(0, _chatTlEnd - _chatBase), chatOffset: _chatTlStart, chatVol: _chatVol / 100,
     };
-    return { micOn: state.settings.clipMicMuted !== true, chatOn: state.settings.clipChatMuted !== true };
+    return { micOn: inc ? inc.mic : state.settings.clipMicMuted !== true, chatOn: inc ? inc.chat : state.settings.clipChatMuted !== true };
+  }
+  function setupShareTracks(name) {
+    const host = $("#shareTracks"); if (!host) return;
+    const c = (_clips || []).find(x => x.name === name) || {};
+    const inEd = name === _clipName;
+    const hasM = inEd ? (_hasMic && _micReadable) : !!c.hasMic, hasC = inEd ? (_hasChat && _chatReadable) : !!c.hasChat;
+    _shareInc = { mic: inEd ? micActive() : state.settings.clipMicMuted !== true, chat: inEd ? chatActive() : state.settings.clipChatMuted !== true };
+    host.hidden = !(hasM || hasC);
+    for (const [id, k, has] of [["#shareMicSw", "mic", hasM], ["#shareChatSw", "chat", hasC]]) {
+      const l = $(id); if (!l) continue;
+      l.hidden = !has;
+      const t = l.querySelector(".toggle"); if (t) t.setAttribute("aria-checked", String(!!_shareInc[k]));
+      if (!l._wired) { l._wired = true; l.addEventListener("click", e => { e.preventDefault(); if (!_shareInc) return; _shareInc[k] = !_shareInc[k]; const tt = l.querySelector(".toggle"); if (tt) tt.setAttribute("aria-checked", String(_shareInc[k])); scheduleShareRender(); }); }
+    }
   }
   function openSharePopup(name, vidIn, vidOut) {
     if (!name) return;
@@ -1566,6 +1584,7 @@
     { const e = $("#shareName"); if (e) e.value = name.replace(/\.mp4$/i, ""); }
     renderShareSeg("#shareTier", SHARE_TIERS, _shareTier, v => { _shareTier = v; state.settings.shareTier = v; save(); scheduleShareRender(); });
     renderShareSeg("#shareFps", shareFpsTiers(infoMem[name] && infoMem[name].fps), _shareFps, v => { _shareFps = v; scheduleShareRender(); });
+    setupShareTracks(name);
     setShareStatus(""); const p = $("#sharePopup"); if (p) { if (p.parentNode !== document.body) document.body.appendChild(p); p.hidden = false; }
     scheduleShareRender();   // no overlay to hide — the in-page <video> sits under the share sheet's z-index naturally
   }
@@ -1906,6 +1925,7 @@
   // ══════════════════════════════════════════════════════════════════════════════════════════════════
   let _clipName = "", _clipDur = 0, _clipIn = 0, _clipOut = 0;
   let _hasMic = false, _micBase = 0, _micTlStart = 0, _micTlEnd = 0, _vidVol = 100, _micVol = 100, _micManual = false, _micMuted = false, _micReadable = true;
+  let _micRemoved = false, _chatRemoved = false;   // the track was "deleted" in the editor and sits in .removed — Restore brings it back
   let _hasChat = false, _chatBase = 0, _chatTlStart = 0, _chatTlEnd = 0, _chatVol = 100, _chatManual = false, _chatMuted = false, _chatReadable = true;
   let _micSrcT0 = 0, _micSrcOff = 0, _chatSrcT0 = 0, _chatSrcOff = 0, _lastDrift = 0;   // for periodic A/V drift correction
   let _micWave = null, _chatWave = null, _waveCtx = null;
@@ -2324,41 +2344,106 @@
     }));
   }
   // ── Generalized "Export to…" — save the selection (or whole clip) to a user-chosen MP4 or GIF (mix + trim honored). ──
-  function exportOpts(inS, outS) {
+  function exportOpts(inS, outS, inc) {
+    const micOn = inc ? (inc.mic && _hasMic && _micReadable) : micActive();
+    const chatOn = inc ? (inc.chat && _hasChat && _chatReadable) : chatActive();
     return {
       vidIn: inS, vidOut: outS, vidVol: _vidVol / 100,
-      micOn: micActive(), micIn: Math.max(0, _micTlStart - _micBase), micOut: Math.max(0, _micTlEnd - _micBase), micOffset: _micTlStart, micVol: _micVol / 100,
-      chatOn: chatActive(), chatIn: Math.max(0, _chatTlStart - _chatBase), chatOut: Math.max(0, _chatTlEnd - _chatBase), chatOffset: _chatTlStart, chatVol: _chatVol / 100,
+      micOn, micIn: Math.max(0, _micTlStart - _micBase), micOut: Math.max(0, _micTlEnd - _micBase), micOffset: _micTlStart, micVol: _micVol / 100,
+      chatOn, chatIn: Math.max(0, _chatTlStart - _chatBase), chatOut: Math.max(0, _chatTlEnd - _chatBase), chatOffset: _chatTlStart, chatVol: _chatVol / 100,
       gifFps: 15, gifWidth: 640,
     };
   }
-  async function doExport(format) {
+  async function doExport(format, inc, vopt) {
     const n = curClipName(); if (!n) return;
     const sel = clipSelActive(), inS = sel ? _clipIn : 0, outS = sel ? _clipOut : (_clipDur || 0);
     if (outS - inS < 0.1) { showToast("Export", "Nothing to export — the selection is empty."); return; }
     if (format === "gif" && outS - inS > 30) { showToast("GIF is long", "This range is over 30s — the GIF may be very large. Trim the selection for a smaller file."); }
     const gm = parseClip(n).game || n.replace(/\.[^.]+$/, "");
     const stem = (gm || "clip").replace(/[^\w.-]+/g, "_");
-    const ext = format === "gif" ? ".gif" : ".mp4";
-    const filter = format === "gif" ? "Animated GIF (*.gif)|*.gif" : "MP4 video (*.mp4)|*.mp4";
-    const path = await clipsNative.pickSaveFile(stem + ext, filter);
+    const FILTERS = { gif: "Animated GIF (*.gif)|*.gif", mp4: "MP4 video (*.mp4)|*.mp4", mov: "QuickTime movie (*.mov)|*.mov", mkv: "Matroska video (*.mkv)|*.mkv" };
+    const fmt = FILTERS[format] ? format : "mp4";
+    const path = await clipsNative.pickSaveFile(stem + "." + fmt, FILTERS[fmt]);
     if (!path) return;
-    clipsNative.exportFile(n, path, format, JSON.stringify(exportOpts(inS, outS)));
+    const o = exportOpts(inS, outS, inc);
+    if (fmt !== "gif") { o.container = fmt; o.codec = (vopt && vopt.codec) || "h264"; o.height = (vopt && vopt.height) | 0; o.fps = (vopt && vopt.fps) | 0; }
+    clipsNative.exportFile(n, path, fmt === "gif" ? "gif" : "video", JSON.stringify(o));
+  }
+  // Mic / chat switches for Export and Share: start from what the editor would include now (mute state), only for
+  // tracks the clip really has; changing them affects only this export, not the editor's mute settings.
+  function trackSwitchesHtml() {
+    const m = _hasMic && _micReadable, c = _hasChat && _chatReadable;
+    if (!m && !c) return "";
+    const sw = (k, on, label) => `<label class="track-sw" data-k="${k}"><button class="toggle" role="switch" aria-checked="${on}" aria-label="Include ${label.toLowerCase()}"></button>${label}</label>`;
+    return `<div class="export-tracks"><span class="lbl">Include audio</span>${c ? sw("chat", chatActive(), "Chat") : ""}${m ? sw("mic", micActive(), "Microphone") : ""}</div>`;
+  }
+  function wireTrackSwitches(root, onChange) {
+    const inc = { mic: micActive(), chat: chatActive() };
+    root.querySelectorAll(".track-sw").forEach(l => {
+      const t = l.querySelector(".toggle");
+      l.addEventListener("click", e => { e.preventDefault(); inc[l.dataset.k] = !inc[l.dataset.k]; t.setAttribute("aria-checked", String(inc[l.dataset.k])); if (onChange) onChange(); });
+    });
+    return inc;
+  }
+  // Export dialog: format (MP4 / MOV / MKV / GIF), codec (H.264 / HEVC), resolution and frame rate (only sizes and rates
+  // at or below the clip's own — "Source" = match the clip), plus the mic / chat switches. The last choice is remembered.
+  function exportChoices(name) {
+    const info = infoMem[name] || {};
+    const sh = info.height | 0, sf = snapFps(info.fps || 0);
+    const res = [{ v: 0, label: "Source" + (sh ? " (" + sh + "p)" : "") }];
+    for (const h of [2160, 1440, 1080, 720, 480]) if (!sh || h < sh) res.push({ v: h, label: h + "p" });
+    const fps = [{ v: 0, label: "Source" + (sf ? " (" + sf + ")" : "") }];
+    for (const f of [120, 60, 30, 24]) if (!sf || f < sf) fps.push({ v: f, label: String(f) });
+    return { res, fps };
   }
   function openExportMenu() {
     const n = curClipName(); if (!n) return;
+    const saved = state.settings.exportOpts || {};
+    const ch = exportChoices(n);
+    const sel = {
+      format: ["mp4", "mov", "mkv", "gif"].includes(saved.format) ? saved.format : "mp4",
+      codec: saved.codec === "hevc" ? "hevc" : "h264",
+      height: ch.res.some(r => r.v === saved.height) ? saved.height : 0,
+      fps: ch.fps.some(f => f.v === saved.fps) ? saved.fps : 0,
+    };
+    const seg = (key, items) => `<div class="exp-seg" data-key="${key}">` + items.map(it => `<button class="share-opt${it.v === sel[key] ? " on" : ""}" data-v="${it.v}">${esc(it.label)}</button>`).join("") + `</div>`;
     const ov = document.createElement("div"); ov.className = "confirm-ov";
-    ov.innerHTML = `<div class="confirm-box" role="dialog" aria-modal="true" aria-label="Export clip"><div class="confirm-title">Export clip</div>`
-      + `<div class="confirm-body">Save the ${clipSelActive() ? "selected range" : "whole clip"} to a file you choose. MP4 keeps audio; GIF is silent.</div>`
-      + `<div class="confirm-actions"><button class="gal-btn" data-act="cancel">Cancel</button><button class="gal-btn" data-act="gif">Animated GIF</button><button class="gal-btn primary" data-act="mp4">Save as MP4</button></div></div>`;
+    ov.innerHTML = `<div class="confirm-box export-box" role="dialog" aria-modal="true" aria-label="Export clip"><div class="confirm-title">Export clip</div>`
+      + `<div class="confirm-body">Save the ${clipSelActive() ? "selected range" : "whole clip"} to a file you choose.</div>`
+      + `<div class="exp-grid">`
+      + `<span class="exp-lbl">Format</span>` + seg("format", [{ v: "mp4", label: "MP4" }, { v: "mov", label: "MOV" }, { v: "mkv", label: "MKV" }, { v: "gif", label: "GIF" }])
+      + `<span class="exp-lbl" data-vid>Codec</span>` + seg("codec", [{ v: "h264", label: "H.264" }, { v: "hevc", label: "HEVC" }])
+      + `<span class="exp-lbl" data-vid>Resolution</span>` + seg("height", ch.res)
+      + `<span class="exp-lbl" data-vid>FPS</span>` + seg("fps", ch.fps)
+      + `</div>`
+      + `<div data-vid>${trackSwitchesHtml()}</div>`
+      + `<div class="exp-note" id="expNote"></div>`
+      + `<div class="confirm-actions"><button class="gal-btn" data-act="cancel">Cancel</button><button class="gal-btn primary" data-act="go">Export…</button></div></div>`;
     document.body.appendChild(ov);
     const close = () => { ov.remove(); document.removeEventListener("keydown", onKey, true); };
     const onKey = e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } };
     document.addEventListener("keydown", onKey, true);
     ov.addEventListener("pointerdown", e => { if (e.target === ov) close(); });
     ov.querySelector('[data-act="cancel"]').addEventListener("click", close);
-    ov.querySelector('[data-act="mp4"]').addEventListener("click", () => { close(); doExport("mp4"); });
-    ov.querySelector('[data-act="gif"]').addEventListener("click", () => { close(); doExport("gif"); });
+    const inc = wireTrackSwitches(ov);
+    const refresh = () => {
+      const gif = sel.format === "gif";
+      ov.querySelectorAll(".exp-seg").forEach(s => { if (s.dataset.key !== "format") s.style.display = gif ? "none" : ""; });
+      ov.querySelectorAll("[data-vid]").forEach(e => e.style.display = gif ? "none" : "");
+      const note = ov.querySelector("#expNote");
+      if (note) note.textContent = gif ? "GIF is silent, 15 FPS, 640 px wide." : (sel.codec === "hevc" ? "HEVC files are about half the size; some older players can't open them." : "");
+    };
+    ov.querySelectorAll(".exp-seg").forEach(s => s.addEventListener("click", e => {
+      const b = e.target.closest(".share-opt"); if (!b) return;
+      const k = s.dataset.key; sel[k] = (k === "format" || k === "codec") ? b.dataset.v : (b.dataset.v | 0);
+      s.querySelectorAll(".share-opt").forEach(x => x.classList.toggle("on", x === b)); refresh();
+    }));
+    refresh();
+    ov.querySelector('[data-act="go"]').addEventListener("click", () => {
+      close();
+      state.settings.exportOpts = { format: sel.format, codec: sel.codec, height: sel.height, fps: sel.fps }; save();
+      if (sel.format === "gif") doExport("gif"); else doExport(sel.format, inc, sel);
+    });
   }
   window.onExport = (ok, path) => {
     if (ok) { const f = String(path || "").split(/[\\/]/).pop(); showToast("Exported", f ? ("Saved " + f + ".") : "Saved to your chosen file."); }
@@ -2376,6 +2461,44 @@
     if (!host._wired) { host._wired = true; host.addEventListener("click", e => { const b = e.target.closest(".clip-recent-item"); if (b && b.dataset.name && b.dataset.name !== _clipName) openClipPage(b.dataset.name); }); }
     list.forEach(c => { if (!thumbMem[c.name] && !_thumbReq.has(c.name)) { _thumbReq.add(c.name); clipsNative.ensureThumb(c.name); } });
   }
+  function loadMicTrack(name) {
+    decodeWave(micUrl(name)).then(w => { if (_clipName !== name) return; _micWave = w; _micBuf = w && w.buffer;
+      if (!w) { _micReadable = false; showToast("Mic track", "The mic recording is unreadable — it'll be left out of exports."); }
+      else if (w.dur > 0 && Math.abs((_micTlEnd - _micBase) - w.dur) > 0.1) _micTlEnd = _micBase + w.dur;   // match the lane to the real sidecar length
+      renderMicLane(); });
+  }
+  function loadChatTrack(name) {
+    decodeWave(chatUrl(name)).then(w => { if (_clipName !== name) return; _chatWave = w; _chatBuf = w && w.buffer;
+      if (!w) { _chatReadable = false; showToast("Chat track", "The chat recording is unreadable — it'll be left out of exports."); }
+      else if (w.dur > 0 && Math.abs((_chatTlEnd - _chatBase) - w.dur) > 0.1) _chatTlEnd = _chatBase + w.dur;
+      renderChatLane(); });
+  }
+  // Track lanes + volume rows + the "Restore" strip, all from the current _hasX / _xRemoved state.
+  function showTrackSections() {
+    { const s = $("#clipMicSection"); if (s) s.hidden = !_hasMic; }
+    { const r = $("#clipMicVolRow"); if (r) r.hidden = !_hasMic; }
+    { const s = $("#clipChatSection"); if (s) s.hidden = !_hasChat; }
+    { const r = $("#clipChatVolRow"); if (r) r.hidden = !_hasChat; }
+    const mr = _micRemoved && !_hasMic, cr = _chatRemoved && !_hasChat;
+    { const b = $("#clipMicRestoreBtn"); if (b) b.hidden = !mr; }
+    { const b = $("#clipChatRestoreBtn"); if (b) b.hidden = !cr; }
+    { const r = $("#clipRestoreRow"); if (r) r.hidden = !(mr || cr); }
+    { const t = $("#clipRestoreTxt"); if (t) t.textContent = (mr && cr) ? "The mic and chat tracks were removed from this clip." : mr ? "The mic track was removed from this clip." : "The chat track was removed from this clip."; }
+  }
+  window.onTrackRestored = (name, kind, ok) => {
+    if (!ok) { showToast("Couldn't restore", "The removed " + (kind === "mic" ? "mic" : "chat") + " track is no longer there."); return; }
+    setTimeout(() => clipsNative.requestClips(), 150);
+    if (name !== _clipName) return;
+    if (kind === "mic") {
+      _hasMic = true; _micRemoved = false; _micReadable = true; _micManual = false; _micBase = 0; _micTlStart = 0; _micTlEnd = _clipDur; _micBuf = null; _micWave = null;
+      loadMicTrack(name);
+    } else {
+      _hasChat = true; _chatRemoved = false; _chatReadable = true; _chatManual = false; _chatBase = 0; _chatTlStart = 0; _chatTlEnd = _clipDur; _chatBuf = null; _chatWave = null;
+      loadChatTrack(name);
+    }
+    showTrackSections(); applyClipVols(); renderClipTl();
+    showToast(kind === "mic" ? "Mic track restored" : "Chat track restored", "It's back on the timeline and in exports.");
+  };
   function openClipPage(name) {
     const c = _clips.find(x => x.name === name); if (!c) return;
     const p = parseClip(name);
@@ -2385,18 +2508,10 @@
     _hasChat = !!c.hasChat; _chatBase = 0; _chatTlStart = 0; _chatTlEnd = _clipDur; _chatVol = 100; _chatManual = false; _chatMuted = state.settings.clipChatMuted === true; _chatReadable = true;
     stopMicSrc(); stopChatSrc(); _micBuf = null; _chatBuf = null;
     _micWave = null; _chatWave = null;
-    if (_hasMic) decodeWave(micUrl(name)).then(w => { if (_clipName !== name) return; _micWave = w; _micBuf = w && w.buffer;
-      if (!w) { _micReadable = false; showToast("Mic track", "The mic recording is unreadable — it'll be left out of exports."); }
-      else if (w.dur > 0 && Math.abs((_micTlEnd - _micBase) - w.dur) > 0.1) _micTlEnd = _micBase + w.dur;   // match the lane to the real sidecar length
-      renderMicLane(); });
-    if (_hasChat) decodeWave(chatUrl(name)).then(w => { if (_clipName !== name) return; _chatWave = w; _chatBuf = w && w.buffer;
-      if (!w) { _chatReadable = false; showToast("Chat track", "The chat recording is unreadable — it'll be left out of exports."); }
-      else if (w.dur > 0 && Math.abs((_chatTlEnd - _chatBase) - w.dur) > 0.1) _chatTlEnd = _chatBase + w.dur;
-      renderChatLane(); });
-    { const s = $("#clipMicSection"); if (s) s.hidden = !_hasMic; }
-    { const r = $("#clipMicVolRow"); if (r) r.hidden = !_hasMic; }
-    { const s = $("#clipChatSection"); if (s) s.hidden = !_hasChat; }
-    { const r = $("#clipChatVolRow"); if (r) r.hidden = !_hasChat; }
+    _micRemoved = !_hasMic && !!c.micRemoved; _chatRemoved = !_hasChat && !!c.chatRemoved;
+    if (_hasMic) loadMicTrack(name);
+    if (_hasChat) loadChatTrack(name);
+    showTrackSections();
     { const e = $("#clipVidVol"); if (e) e.value = "100"; } { const l = $("#clipVidVolVal"); if (l) l.textContent = "100%"; }
     { const e = $("#clipMicVol"); if (e) e.value = "100"; } { const l = $("#clipMicVolVal"); if (l) l.textContent = "100%"; }
     { const b = $("#clipMicMute"); if (b) b.setAttribute("aria-pressed", String(_micMuted)); }
@@ -2909,18 +3024,20 @@
   { const b = $("#clipChatMute"); if (b) b.addEventListener("click", () => { _chatMuted = !_chatMuted; state.settings.clipChatMuted = _chatMuted; save(); b.setAttribute("aria-pressed", String(_chatMuted)); applyClipVols(); showToast("Chat track", _chatMuted ? "Muted — silenced in preview and left out of exports (saved)." : "Unmuted (saved)."); }); }
   { const b = $("#clipMicDelBtn"); if (b) b.addEventListener("click", () => {
       const n = curClipName(); if (!n || !_hasMic) return;
-      clipsNative.deleteMic(n); _hasMic = false; stopMicSrc(); _micBuf = null;
-      { const s = $("#clipMicSection"); if (s) s.hidden = true; } { const r = $("#clipMicVolRow"); if (r) r.hidden = true; }
-      showToast("Mic track removed", "The clip keeps its game audio; the separate mic recording was deleted.");
+      clipsNative.deleteMic(n); _hasMic = false; _micRemoved = true; stopMicSrc(); _micBuf = null;
+      showTrackSections();
+      showToast("Mic track removed", "Left out of the clip from now on. Restore brings it back.");
       setTimeout(() => clipsNative.requestClips(), 250);
   }); }
   { const b = $("#clipChatDelBtn"); if (b) b.addEventListener("click", () => {
       const n = curClipName(); if (!n || !_hasChat) return;
-      clipsNative.deleteChat(n); _hasChat = false; stopChatSrc(); _chatBuf = null;
-      { const s = $("#clipChatSection"); if (s) s.hidden = true; } { const r = $("#clipChatVolRow"); if (r) r.hidden = true; }
-      showToast("Chat track removed", "The clip keeps its game audio; the separate chat recording was deleted.");
+      clipsNative.deleteChat(n); _hasChat = false; _chatRemoved = true; stopChatSrc(); _chatBuf = null;
+      showTrackSections();
+      showToast("Chat track removed", "Left out of the clip from now on. Restore brings it back.");
       setTimeout(() => clipsNative.requestClips(), 250);
   }); }
+  { const b = $("#clipMicRestoreBtn"); if (b) b.addEventListener("click", () => { const n = curClipName(); if (n) clipsNative.restoreMic(n); }); }
+  { const b = $("#clipChatRestoreBtn"); if (b) b.addEventListener("click", () => { const n = curClipName(); if (n) clipsNative.restoreChat(n); }); }
   { const b = $("#clipAddSeg"); if (b) b.addEventListener("click", addSegment); }
   { const b = $("#clipCombine"); if (b) b.addEventListener("click", () => {
       const n = segCount(); if (n < 1) return;

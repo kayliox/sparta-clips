@@ -33,6 +33,7 @@ namespace SpartaClips
                     string chat = ClipRecorder.ChatSidecar(f.FullName);
                     bool hasChat = File.Exists(chat);
                     if (hasChat) { try { total += new FileInfo(chat).Length; } catch { } }
+                    bool micRemoved = !hasMic && File.Exists(Removed(mic)), chatRemoved = !hasChat && File.Exists(Removed(chat));
                     clips.Add(new
                     {
                         name = f.Name,
@@ -41,6 +42,8 @@ namespace SpartaClips
                         duration = dur,
                         hasMic,
                         hasChat,
+                        micRemoved,
+                        chatRemoved,
                         edited,
                     });
                 }
@@ -79,24 +82,44 @@ namespace SpartaClips
             }
             if (last != null || File.Exists(p)) { DiagLog.Line("CLIP", "delete FAILED " + Path.GetFileName(p) + ": " + (last?.Message ?? "still exists")); return false; }
             TryDelete(ClipRecorder.MicSidecar(p)); TryDelete(ClipRecorder.ChatSidecar(p)); TryDelete(ClipRecorder.MarksSidecar(p));
+            TryDelete(Removed(ClipRecorder.MicSidecar(p))); TryDelete(Removed(ClipRecorder.ChatSidecar(p)));
             TryDelete(ClipFfmpeg.ProxyPathFor(p));
             DiagLog.Line("CLIP", "deleted " + Path.GetFileName(p));
             return true;
         }
 
-        // Delete ONLY the mic sidecar (the "Delete mic" button in the editor) — the clip keeps its embedded audio.
-        public static bool DeleteMic(string name)
+        // "Delete mic / chat track" in the editor SETS THE TRACK ASIDE instead of deleting it: the WAV moves into a hidden
+        // ".removed" folder beside the clip, so "Restore" can bring it back. It is deleted for good with the clip itself.
+        internal static string Removed(string sidecar) =>
+            Path.Combine(Path.GetDirectoryName(sidecar) ?? "", ".removed", Path.GetFileName(sidecar));
+        private static bool SetAside(string sidecar)
         {
-            try { var p = Resolve(name); if (p != null) { TryDelete(ClipRecorder.MicSidecar(p)); return true; } } catch { }
-            return false;
+            try
+            {
+                if (!File.Exists(sidecar)) return false;
+                string dst = Removed(sidecar), dir = Path.GetDirectoryName(dst)!;
+                if (!Directory.Exists(dir)) { var di = Directory.CreateDirectory(dir); try { di.Attributes |= FileAttributes.Hidden; } catch { } }
+                if (File.Exists(dst)) File.Delete(dst);
+                File.Move(sidecar, dst);
+                return true;
+            }
+            catch (Exception ex) { DiagLog.Line("CLIP", "track set-aside failed: " + ex.Message); return false; }
         }
-
-        // Delete ONLY the chat sidecar (the editor's "Delete chat" button).
-        public static bool DeleteChat(string name)
+        private static bool BringBack(string sidecar)
         {
-            try { var p = Resolve(name); if (p != null) { TryDelete(ClipRecorder.ChatSidecar(p)); return true; } } catch { }
-            return false;
+            try
+            {
+                string src = Removed(sidecar);
+                if (!File.Exists(src) || File.Exists(sidecar)) return File.Exists(sidecar);
+                File.Move(src, sidecar);
+                return true;
+            }
+            catch (Exception ex) { DiagLog.Line("CLIP", "track restore failed: " + ex.Message); return false; }
         }
+        public static bool DeleteMic(string name)  { try { var p = Resolve(name); return p != null && SetAside(ClipRecorder.MicSidecar(p)); } catch { return false; } }
+        public static bool DeleteChat(string name) { try { var p = Resolve(name); return p != null && SetAside(ClipRecorder.ChatSidecar(p)); } catch { return false; } }
+        public static bool RestoreMic(string name)  { try { var p = Resolve(name); return p != null && BringBack(ClipRecorder.MicSidecar(p)); } catch { return false; } }
+        public static bool RestoreChat(string name) { try { var p = Resolve(name); return p != null && BringBack(ClipRecorder.ChatSidecar(p)); } catch { return false; } }
 
         public static bool Rename(string oldName, string newName)
         {
@@ -110,17 +133,25 @@ namespace SpartaClips
                 // an EditedDir clip renamed to a ClipsDir clip's name became unreachable — and Delete/Share on its
                 // gallery card resolved to (and destroyed) the RAW recording instead.
                 if (File.Exists(Path.Combine(ClipRecorder.ClipsDir, stem + ".mp4")) ||
-                    File.Exists(Path.Combine(ClipRecorder.EditedDir, stem + ".mp4"))) return false;
-                File.Move(src, dst);
+                    File.Exists(Path.Combine(ClipRecorder.EditedDir, stem + ".mp4"))) { DiagLog.Line("CLIP", "rename refused: name taken " + stem); return false; }
+                // A just-renamed/just-recorded clip is briefly held open by the thumbnail/probe job (ffmpeg opens
+                // without FILE_SHARE_DELETE), so a quick second rename failed silently. Retry for ~2 s.
+                for (int i = 0; ; i++)
+                {
+                    try { File.Move(src, dst); break; }
+                    catch (IOException) when (i < 10) { System.Threading.Thread.Sleep(200); }
+                }
                 string micSrc = ClipRecorder.MicSidecar(src);   // carry the sidecars along
                 if (File.Exists(micSrc)) { try { File.Move(micSrc, ClipRecorder.MicSidecar(dst)); } catch { } }
                 string chatSrc = ClipRecorder.ChatSidecar(src);
                 if (File.Exists(chatSrc)) { try { File.Move(chatSrc, ClipRecorder.ChatSidecar(dst)); } catch { } }
+                foreach (var (s0, d0) in new[] { (ClipRecorder.MicSidecar(src), ClipRecorder.MicSidecar(dst)), (ClipRecorder.ChatSidecar(src), ClipRecorder.ChatSidecar(dst)) })
+                    if (File.Exists(Removed(s0))) { try { File.Move(Removed(s0), Removed(d0)); } catch { } }   // set-aside tracks follow the rename
                 string marksSrc = ClipRecorder.MarksSidecar(src);
                 if (File.Exists(marksSrc)) { try { File.Move(marksSrc, ClipRecorder.MarksSidecar(dst)); } catch { } }
                 return true;
             }
-            catch { return false; }
+            catch (Exception ex) { DiagLog.Line("CLIP", "rename failed: " + ex.Message); return false; }
         }
         private static void TryDelete(string p) { try { if (File.Exists(p)) File.Delete(p); } catch { } }
 

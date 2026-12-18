@@ -341,7 +341,10 @@ namespace SpartaClips
         {
             string? ff = Ff; if (ff == null || !File.Exists(src)) return false;
             double dur = vidOut - vidIn; if (dur < 0.2) return false;
-            string tmp = Path.Combine(TempDir, "comp_" + DateTime.Now.Ticks + ".mp4");
+            // Temp file in the SAME container as the destination (mp4 / mov / mkv): ffmpeg picks the muxer from it.
+            string dext = Path.GetExtension(destPath).ToLowerInvariant(); if (dext != ".mov" && dext != ".mkv") dext = ".mp4";
+            string tmp = Path.Combine(TempDir, "comp_" + DateTime.Now.Ticks + dext);
+            string fast = dext == ".mkv" ? "" : "-movflags +faststart ";
             try
             {
                 // Build the audio mix graph: video audio (vidVol) + each enabled sidecar overlapping the export window.
@@ -365,11 +368,11 @@ namespace SpartaClips
                     // A brickwall limiter catches the case where game audio + voice sum past 0 dBFS — otherwise the AAC
                     // buffer hard-clips (harsh highs, "compressed" sound). Transparent when the mix isn't hot.
                     sb.Append(string.Join("", mixLabels.ConvertAll(l => "[" + l + "]")) + $"amix=inputs={mixLabels.Count}:normalize=0,alimiter=limit=0.95[aout]");
-                    args = $"-nostdin -y -hide_banner -loglevel error {dec}-ss {F(vidIn)} -i \"{src}\"{extraInputs} -t {F(dur)} -filter_complex \"{sb}\" -map 0:v:0 -map \"[aout]\" {venc} -c:a aac -b:a 192k -movflags +faststart \"{tmp}\"";
+                    args = $"-nostdin -y -hide_banner -loglevel error {dec}-ss {F(vidIn)} -i \"{src}\"{extraInputs} -t {F(dur)} -filter_complex \"{sb}\" -map 0:v:0 -map \"[aout]\" {venc} -c:a aac -b:a 192k {fast}\"{tmp}\"";
                 }
                 else   // no sidecars overlap → just the (volume-adjusted) clip audio
                 {
-                    args = $"-nostdin -y -hide_banner -loglevel error {dec}-ss {F(vidIn)} -i \"{src}\" -t {F(dur)} -af volume={F(vidVol)} -map 0:v:0 -map 0:a:0? {venc} -c:a aac -b:a 192k -movflags +faststart \"{tmp}\"";
+                    args = $"-nostdin -y -hide_banner -loglevel error {dec}-ss {F(vidIn)} -i \"{src}\" -t {F(dur)} -af volume={F(vidVol)} -map 0:v:0 -map 0:a:0? {venc} -c:a aac -b:a 192k {fast}\"{tmp}\"";
                 }
                 bool ok = await RunAsync(ff, args, tmp);
                 return ok && Finalize(tmp, destPath);
@@ -867,13 +870,35 @@ namespace SpartaClips
         {
             try
             {
-                if (!File.Exists(tmp) || new FileInfo(tmp).Length == 0 || ClipLibrary.Mp4DurationSeconds(tmp) <= 0) { TryDel(tmp); return false; }
+                if (!File.Exists(tmp) || new FileInfo(tmp).Length == 0) { TryDel(tmp); return false; }
+                // Mp4DurationSeconds reads MP4/MOV boxes only; a Matroska file has none, so probe it with ffprobe.
+                double secs = tmp.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ? ProbeDurationSync(tmp) : ClipLibrary.Mp4DurationSeconds(tmp);
+                if (secs <= 0) { DiagLog.Line("CLIP", "ff finalize: no duration in " + Path.GetFileName(tmp)); TryDel(tmp); return false; }
                 string? dir = Path.GetDirectoryName(dest); if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 if (File.Exists(dest)) File.Delete(dest);
                 File.Move(tmp, dest);
                 return true;
             }
             catch (Exception ex) { DiagLog.Line("CLIP", "ff finalize err: " + ex.Message); TryDel(tmp); return false; }
+        }
+
+        // Container-agnostic duration (seconds) via ffprobe; 0 on any failure.
+        private static double ProbeDurationSync(string path)
+        {
+            try
+            {
+                string? ff = Ff; if (ff == null) return 0;
+                string probe = Path.Combine(Path.GetDirectoryName(ff)!, "ffprobe.exe"); if (!File.Exists(probe)) return 0;
+                using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = probe, Arguments = $"-v error -show_entries format=duration -of csv=p=0 \"{path}\"",
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+                })!;
+                var soT = p.StandardOutput.ReadToEndAsync(); var seT = p.StandardError.ReadToEndAsync();   // drain both
+                if (!p.WaitForExit(15000)) { try { p.Kill(); } catch { } return 0; }
+                return double.TryParse(soT.Result.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0;
+            }
+            catch { return 0; }
         }
 
         private static void TryDel(string p) { try { if (!string.IsNullOrEmpty(p) && File.Exists(p)) File.Delete(p); } catch { } }

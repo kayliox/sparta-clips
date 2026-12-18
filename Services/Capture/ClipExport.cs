@@ -45,6 +45,40 @@ namespace SpartaClips
             }
         }
 
+        // ── Video export options (Export dialog): container, codec, resolution, frame rate. ──
+        public static string Container(string? c) { c = (c ?? "").Trim().ToLowerInvariant(); return c == "mov" || c == "mkv" ? c : "mp4"; }
+        public static bool IsHevc(string? codec) { var c = (codec ?? "").ToLowerInvariant(); return c == "hevc" || c == "h265"; }
+
+        /// <summary>The video part of the ffmpeg command for an export: encoder + quality, plus a scale/fps filter when the
+        /// output size or rate differs from the source. Never upscales (a height above the source = source) and never raises
+        /// the frame rate. H.264 = x264 (as before); HEVC = the graphics card's HEVC encoder when one works and GPU-safe mode
+        /// is off, else x265. HEVC in MP4/MOV is tagged hvc1 so Apple players open it.</summary>
+        public static async Task<string> VideoArgsAsync(string src, string? codec, int height, int fps, string container)
+        {
+            var (_, sfps, sh, _) = await ClipFfmpeg.MediaInfoAsync(src);
+            var vf = new System.Collections.Generic.List<string>();
+            if (height > 0 && sh > 0 && height < sh) vf.Add($"scale=-2:{height - height % 2}:flags=lanczos");
+            bool lowerFps = fps > 0 && (sfps <= 0 || fps < sfps - 0.5);
+            if (lowerFps) vf.Add("fps=" + fps);
+            int gopFps = lowerFps ? fps : (int)Math.Round(sfps > 0 ? sfps : 60);
+            string enc;
+            if (IsHevc(codec))
+            {
+                string hw = "";
+                if (!GpuSafeMode.Active) foreach (var e in new[] { "hevc_amf", "hevc_nvenc", "hevc_qsv" }) if (Av1Transcoder.EncoderWorks(e)) { hw = e; break; }
+                enc = hw switch
+                {
+                    "hevc_amf"   => "-c:v hevc_amf -quality quality -rc cqp -qp_i 22 -qp_p 24",
+                    "hevc_nvenc" => "-c:v hevc_nvenc -preset p5 -rc vbr -cq 24",
+                    "hevc_qsv"   => "-c:v hevc_qsv -preset medium -global_quality 24",
+                    _            => "-c:v libx265 -preset faster -crf 24 -x265-params log-level=error",
+                };
+                if (container != "mkv") enc += " -tag:v hvc1";
+            }
+            else enc = "-c:v libx264 -preset veryfast -crf 20";
+            return (vf.Count > 0 ? "-vf " + string.Join(",", vf) + " " : "") + enc + $" -g {Math.Clamp(gopFps * 2, 24, 480)} -pix_fmt yuv420p";
+        }
+
         private static string F(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
         private static async Task<bool> Run(string ff, string args)
         {
