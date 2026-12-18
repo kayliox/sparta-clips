@@ -158,8 +158,11 @@
     const hidden = !!(ov && ov.hidden);
     // phone version: full-frame pictures without their own phone crop cover the 9:16 frame (or sit on a blurred copy)
     let auto = "";
-    if (v === "phone" && !(ov && (ov.box || ov.crop)) && (it.type === "video" || it.type === "image") && isFull(box)) {
-      auto = ((E.P.output && E.P.output.phone && E.P.output.phone.mode) || "crop") === "blur" ? "blur" : "cover";
+    // A phone crop the user panned/zoomed (full box + cover) stays in pan mode, so it can be moved again;
+    // before, the first pan turned it into a normal box and the next drag moved the box itself (black bars).
+    const panned = v === "phone" && ov && ov.crop && ov.fit === "cover" && isFull(ov.box);
+    if (v === "phone" && (panned || !(ov && (ov.box || ov.crop))) && (it.type === "video" || it.type === "image") && isFull(box)) {
+      auto = panned ? "cover" : ((E.P.output && E.P.output.phone && E.P.output.phone.mode) || "crop") === "blur" ? "blur" : "cover";
       fit = auto === "blur" ? "contain" : "cover";
     }
     return { box, crop, fit, opacity, hidden, auto };

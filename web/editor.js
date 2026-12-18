@@ -685,7 +685,7 @@
     ov.innerHTML = (crop ? `<div class="ed-crop-mask" style="clip-path:polygon(0 0,100% 0,100% 100%,0 100%,0 0,${r.x}px ${r.y}px,${r.x}px ${r.y + r.h}px,${r.x + r.w}px ${r.y + r.h}px,${r.x + r.w}px ${r.y}px,${r.x}px ${r.y}px)"></div>` : "")
       + `<div class="ed-box${crop ? " crop" : ""}${g.auto ? " auto" : ""}" style="left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px">`
       + (crop ? `<div class="ed-thirds"></div>` : "")
-      + (g.auto ? `<div class="ed-box-hint">Drag to pan the phone crop</div>` : hs.map(h => `<div class="ed-h ed-h-${h}" data-h="${h}"></div>`).join(""))
+      + (g.auto ? `<div class="ed-box-hint">Drag to move · scroll to zoom</div>` : hs.map(h => `<div class="ed-h ed-h-${h}" data-h="${h}"></div>`).join(""))
       + `</div><div class="ed-guides"></div>`;
     if (_guideLines.length) drawGuides(_guideLines);   // a drag re-renders the box: keep its guide lines
   }
@@ -698,6 +698,7 @@
   function wireStage() {
     const ov = $("#edOv");
     ov.addEventListener("pointerdown", stageDown);
+    ov.addEventListener("wheel", phoneZoom, { passive: false });
     ov.addEventListener("dblclick", (e) => {
       const it = pickAt(e); if (!it) return;
       if (E.kind(it) === "text") { E.sel = new Set([it.id]); E.emitSel(); setTimeout(() => { const ta = $(".ed-insp textarea[data-b='text.value']"); ta && (ta.focus(), ta.select()); }, 30); }
@@ -855,6 +856,26 @@
     pv.invalidate(); renderOverlay(); drawGuides(lines);
   }
   const r4 = (v) => Math.round(v * 10000) / 10000;
+  // Phone preview: scroll over a full-frame clip zooms its 9:16 crop window around the mouse (so a corner can fill the
+  // frame), within the clip. One gesture = one undo step ("Zoom phone crop"), committed 350 ms after the last tick.
+  let _pz = null;
+  function phoneZoom(e) {
+    if (E.variant !== "phone" || pv.playing || e.ctrlKey) return;
+    const it = selOne(); if (!it || !E.isVisual(it) || E.isCaption(it) || !itemVisibleNow(it)) return;
+    const g = liveGeom(it); if (g.auto !== "cover") return;
+    const r = stageRect(); if (!r) return;
+    e.preventDefault();
+    const cur = phoneCoverCrop(it), max = phoneCoverCrop({ ...it, variants: null });
+    const f = Math.pow(1.0015, e.deltaY);   // trackpads send small deltas, wheels ~100 per notch (≈ 16%)
+    const nw = Math.max(max.w * 0.12, Math.min(max.w, cur.w * f)), nh = nw * (cur.h / cur.w);
+    const fx = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), fy = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+    const px = cur.x + fx * cur.w, py = cur.y + fy * cur.h;   // the source point under the mouse stays put
+    const crop = { x: r4(Math.max(0, Math.min(1 - nw, px - fx * nw))), y: r4(Math.max(0, Math.min(1 - nh, py - fy * nh))), w: r4(nw), h: r4(nh) };
+    it.variants = Object.assign({}, it.variants, { phone: Object.assign({}, (it.variants || {}).phone, { box: { x: 0, y: 0, w: 1, h: 1 }, crop, fit: "cover" }) });
+    pv.invalidate(); renderOverlay();
+    clearTimeout(_pz); const id = it.id;
+    _pz = setTimeout(() => { _pz = null; E.apply({ op: "update_item", id, set: { variants: { phone: { box: { x: 0, y: 0, w: 1, h: 1 }, crop, fit: "cover" } } } }, "Zoom phone crop"); }, 350);
+  }
   function phoneCoverCrop(it, cur) {
     const ph = E.canvasSize("phone"), sw = +it.srcW || 16, sh = +it.srcH || 9;
     const ov = it.variants && it.variants.phone;
