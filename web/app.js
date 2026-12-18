@@ -310,16 +310,21 @@
   function renderLibrary() { if (_view === "gallery") renderGallery($("#galleryHost")); }
   function curGameTitle() { return ""; }        // no game library — the recorder resolves the foreground game itself
   // navigate(target): the lifted code only ever passes "gallery"/"home" → our simple view switch.
-  function navigate(target) { showView(target === "settings" ? "settings" : "gallery"); }
+  function navigate(target) { showView(target === "settings" || target === "editor" ? target : "gallery"); }
 
   // ---------- View router ----------
   let _view = "gallery";
   function showView(view) {
-    _view = (view === "settings") ? "settings" : "gallery";
+    const was = _view;
+    _view = (view === "settings" || view === "editor") ? view : "gallery";
     $("#view-gallery").hidden = _view !== "gallery";
     $("#view-settings").hidden = _view !== "settings";
+    { const ed = $("#view-editor"); if (ed) ed.hidden = _view !== "editor"; }
+    document.body.classList.toggle("editor-view", _view === "editor");
     $$(".nav-tab").forEach(b => { const on = b.dataset.view === _view; b.classList.toggle("active", on); b.setAttribute("aria-selected", String(on)); });
+    if (was === "editor" && _view !== "editor" && window.SCEditor) window.SCEditor.hide();
     if (_view === "gallery") renderGallery($("#galleryHost"));
+    else if (_view === "editor") { if (window.SCEditor) window.SCEditor.show(); }
     else { syncCapturePane(); syncShellSettings(); buildSettingsNav(); }
     navChanged();
   }
@@ -391,7 +396,7 @@
     e.preventDefault(); navGo(back ? -1 : 1);
   }, true);
   // The C# tray calls this to open the window to a view. ""/null → Gallery; "settings" → Settings.
-  window.onRouteView = (view) => { try { closeClipPage(); showView(view === "settings" ? "settings" : "gallery"); } catch {} };   // the editor overlay sits ABOVE the views — without closing it, a tray "Settings" appeared to do nothing
+  window.onRouteView = (view) => { try { closeClipPage(); showView(view === "settings" || view === "editor" ? view : "gallery"); } catch {} };   // the editor overlay sits ABOVE the views — without closing it, a tray "Settings" appeared to do nothing
   // Top-tab nav. Clicking a tab while the clip editor is open returns to the tabbed view first.
   $$(".nav-tab").forEach(b => b.addEventListener("click", () => { const pg = $("#clipPage"); if (pg && !pg.hidden) closeClipPage(); showView(b.dataset.view); }));
   // Collapsible settings sections (cosmetic; not persisted).
@@ -1708,6 +1713,7 @@
       } else if (nr) nr.style.display = "none";
     }
   }
+  const EDITOR_ICO = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M3 20h18M7 16v4M12 16v4M17 16v4"/></svg>';
   function renderGallery(host) {
     if (!host) return;
     if (_renaming) return;   // don't blow away an open inline-rename input on a background onClips/onCapture re-render
@@ -1754,6 +1760,7 @@
       </div>
       ${storage}
       ${jobPillHTML()}
+      <button class="gal-btn gal-editor-btn" id="galEditorBtn" title="Open the editor: combine clips, text, music, transitions (E)">${EDITOR_ICO}<span>Editor</span></button>
     </div>`;
     const saving = _replaySaving
       ? `<div class="gal-grid"><div class="gal-card gal-saving" aria-busy="true"><div class="gal-thumb"><span class="gal-spinner"></span></div><div class="gal-meta"><div class="gal-name">Saving replay…</div><div class="gal-sub"><span class="gal-when">just now</span></div></div></div></div>`
@@ -1779,6 +1786,7 @@
       host.querySelectorAll(".gal-size .seg-btn").forEach(x => x.classList.toggle("on", x === b));
     }));
     { const b = $("#galOpenBtn"); if (b) b.addEventListener("click", () => clipsNative.openClipsFolder()); }
+    { const b = $("#galEditorBtn"); if (b) b.addEventListener("click", () => showView("editor")); }
     { const b = $("#galSelectBtn"); if (b) b.addEventListener("click", enterGalSelect); }
     { const b = $("#galDelBtn"); if (b) b.addEventListener("click", onGalDelete); }
     { const b = $("#galRenBtn"); if (b) b.addEventListener("click", onGalRename); }
@@ -1875,7 +1883,7 @@
     closeCardMenu();
     const menu = document.createElement("div");
     menu.className = "gal-menu";
-    menu.innerHTML = `<button data-act="share">Share to Discord</button><button data-act="rename">Rename</button><button data-act="open">Show in folder</button><button data-act="delete" class="danger">Delete</button>`;
+    menu.innerHTML = `<button data-act="editor">Open in editor</button><button data-act="share">Share to Discord</button><button data-act="rename">Rename</button><button data-act="open">Show in folder</button><button data-act="delete" class="danger">Delete</button>`;
     document.body.appendChild(menu);
     const r = btn.getBoundingClientRect();
     const left = Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, r.right - menu.offsetWidth));
@@ -1893,7 +1901,8 @@
         return;
       }
       closeCardMenu();
-      if (act === "share") openSharePopup(name);
+      if (act === "editor") openInEditor(name);
+      else if (act === "share") openSharePopup(name);
       else if (act === "rename") renameCardInline(name);
       else if (act === "open") clipsNative.revealClip(name);
       else if (act === "delete") { if (name === _clipName) closeClipPage(); clipsNative.deleteClip(name); dropClipState(name); save(); }   // toast + list refresh on C#'s "deleted"
@@ -2540,6 +2549,14 @@
     clipsNative.ensureClipInfo(name);
     startClipRectTracking();
   }
+  // "Open in editor" (clip page + gallery card): a new editor project with this clip (the current selection on the clip page).
+  function openInEditor(name, vidIn, vidOut) {
+    if (!name) return;
+    const c = _clips.find(x => x.name === name);
+    if (_clipName === name) closeClipPage();
+    showView("editor");
+    if (window.SCEditor) window.SCEditor.openClip(name, c, +vidIn || 0, +vidOut || 0);
+  }
   function closeClipPage() {
     stopClipClock();
     if (_video) { try { _video.pause(); } catch {} try { _video.removeAttribute("src"); _video.load(); } catch {} }
@@ -3065,6 +3082,7 @@
   }); }
   { const b = $("#clipDeleteBtn"); if (b) b.addEventListener("click", () => { const n = curClipName(); if (!n) return; if (state.clipBookmarks) delete state.clipBookmarks[n]; if (state.clipSegments) delete state.clipSegments[n]; save(); closeClipPage(); clipsNative.deleteClip(n); }); }   // close first: the player lets go of the file; C# reports "deleted"
   { const b = $("#clipOpenBtn"); if (b) b.addEventListener("click", () => { const n = curClipName(); if (n) clipsNative.revealClip(n); }); }
+  { const b = $("#clipEditorBtn"); if (b) b.addEventListener("click", () => { const n = curClipName(); if (!n) return; const sel = clipSelActive(); openInEditor(n, sel ? _clipIn : 0, sel ? _clipOut : 0); }); }
   { const b = $("#clipShareBtn"); if (b) b.addEventListener("click", () => { const n = curClipName(); if (n) openSharePopup(n, clipSelActive() ? _clipIn : 0, clipSelActive() ? _clipOut : 0); }); }
   { const b = $("#clipExportBtn"); if (b) b.addEventListener("click", openExportMenu); }
   function applyClipFill() {
@@ -3341,5 +3359,17 @@
     }, true);
   })();
 
+  // Shared helpers for web/editor.js (the multi-clip editor) — it is a second classic script, outside this closure.
+  window.SC = {
+    $, $$, esc, showToast, showView, save, clipUrl, parseClip, clipTitle, clipDur, clipBytes, enhanceSelects, paintRangeFills,
+    jobPillHTML, paintJobPills, openSharePopup, openInEditor, confirmDouble,
+    get state() { return state; }, get view() { return _view; },
+    clips: () => _clips, clip: (n) => _clips.find(c => c.name === n) || null,
+    thumb: (n) => thumbMem[n] || "", info: (n) => infoMem[n] || null,
+    ensureThumb: (n) => { if (!thumbMem[n] && !_thumbReq.has(n)) { _thumbReq.add(n); clipsNative.ensureThumb(n); } },
+    ensureInfo: (n) => { if (!infoMem[n] && !_infoReq.has(n)) { _infoReq.add(n); clipsNative.ensureClipInfo(n); } },
+    bookmarks: (n) => ((state.clipBookmarks || {})[n] || []).slice(),
+    requestClips: () => clipsNative.requestClips(),
+  };
   boot();
 })();
