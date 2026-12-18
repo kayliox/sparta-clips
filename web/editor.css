@@ -181,7 +181,10 @@ body.ed-resizing-col .ed-root,body.ed-resizing-row .ed-root{user-select:none}
 .ed-stage.fs .ed-canvas-wrap.grid::before,.ed-stage.fs .ed-canvas-wrap.grid::after{display:none}
 .ed-stage.fs .ed-fs-bar{position:absolute;left:50%;bottom:28px;transform:translate(-50%,10px);width:min(920px,calc(100% - 48px));box-sizing:border-box;display:flex;align-items:center;gap:.6rem;
   height:54px;padding:0 .75rem 0 .5rem;border-radius:var(--r-pill);background:rgba(14,14,18,.84);border:1px solid var(--line-2);box-shadow:0 12px 40px -12px rgba(0,0,0,.9);
-  backdrop-filter:blur(10px);opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;z-index:4}
+  backdrop-filter:blur(10px);opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;z-index:4;
+  /* bigger on big screens (editor.js fsScale: 1 to 1080p, 1.6 at 1440p, 2 at 4K); the width limit is divided back so
+     the bar never runs off a narrow screen */
+  zoom:var(--fs-k,1);width:min(920px,calc((100vw - 48px) / var(--fs-k,1)))}
 .ed-stage.fs.fs-show .ed-fs-bar{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 .ed-fs-bar>*{flex:none}
 .ed-fs-time{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:var(--text-sm);line-height:1.25;white-space:nowrap;min-width:max-content}

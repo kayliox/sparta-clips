@@ -1250,8 +1250,18 @@
     b.innerHTML = pv.playing ? svg('<rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/>') : svg('<path d="M7 5l12 7-12 7z" fill="currentColor"/>');
     b.classList.toggle("on", pv.playing);
   }
+  /** How much bigger the fullscreen transport is drawn on a big screen (by its height in device pixels): 1 up to
+   * 1080p, 1.6 at 1440p, 2 at 2160p (4K), at most 2.4; divided by the Windows scale already applied, never below 1. */
+  function fsScale(screenH, scale) {
+    const dpr = scale || window.devicePixelRatio || 1, h = Math.round((screenH || screen.height || innerHeight) * dpr);
+    const k = h <= 1080 ? 1 : h <= 1440 ? 1 + 0.6 * (h - 1080) / 360 : Math.min(2.4, 1.6 + 0.4 * (h - 1440) / 720);
+    return Math.max(1, k / dpr);
+  }
+  E.fsScale = fsScale;
+  function applyFsScale() { const bar = $("#edFsBar"); if (bar) bar.style.setProperty("--fs-k", fsScale().toFixed(3)); }
   function wireFullscreen() {
     const st = $("#edStage"), bar = $("#edFsBar");
+    window.addEventListener("resize", () => { if (isFs()) applyFsScale(); });
     $("#edFsBtn").addEventListener("click", () => toggleFs(true));
     $("#edFsExit").addEventListener("click", () => toggleFs(false));
     $("#edFsPlay").addEventListener("click", () => pv.toggle());
@@ -1278,6 +1288,7 @@
       st.classList.toggle("fs", on);
       pv.setFullscreen(on);
       if (on) {
+        applyFsScale();
         vol.value = ui.vol; if (SC) SC.paintRangeFills(vol.parentNode);
         updateDur(); paintFsTime(pv.now()); paintFsPlay(); fsShow();
       } else { clearTimeout(_fsHideT); st.classList.remove("fs-show"); _fsScrub = null; }
