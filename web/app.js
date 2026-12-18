@@ -4,8 +4,35 @@
   "use strict";
 
   // ---------- Visible crash reporter (diagnostic) ----------
+  // Before the UI has booted there is nothing else to show, so an error takes the whole window (the full report).
+  // After boot an error must never take the app away: it is logged (console + the app log), shown as ONE short toast
+  // (the same message at most once per 10 s), and code injected from outside (DevTools / CDP test scripts, whose
+  // stack is only "<anonymous>" frames) is logged without a toast. before: any late rejection — even a test script's —
+  // replaced the whole window with the red report.
+  const _errLast = new Map();
+  let _errToast = null;
   function showFatal(label, err) {
     var msg = (err && (err.stack || err.message)) ? (err.stack || err.message) : String(err);
+    if (window.__scBooted) {
+      try { console.error("[" + label + "]", err); } catch {}
+      const key = label + "|" + String((err && err.message) || err).slice(0, 200), now = Date.now();
+      if (_errLast.has(key) && now - _errLast.get(key) < 10000) return;
+      _errLast.set(key, now);
+      const frames = String((err && err.stack) || "").split("\n").filter(l => /^\s*at /.test(l));
+      const injected = frames.length > 0 && frames.every(l => l.includes("<anonymous>"));
+      try {
+        const b = window.chrome && window.chrome.webview && window.chrome.webview.hostObjects && window.chrome.webview.hostObjects.clipsBridge;
+        if (b) (async () => { try { await b.LogDiag(("JS " + label + (injected ? " (injected code)" : "") + ": " + msg).slice(0, 1500)); } catch {} })();
+      } catch {}
+      if (injected) return;
+      const short = String((err && err.message) || err || "Unknown error").replace(/\s+/g, " ").slice(0, 90) + " · details are in the log";
+      try {
+        // one error toast at a time: a second error while it is up updates its text instead of stacking more
+        const t = _errToast, span = t && t.isConnected && !t.classList.contains("fade") ? t.querySelector(".toast-txt span") : null;
+        if (span) span.textContent = short; else _errToast = showToast("Something went wrong", short, "error");
+      } catch {}
+      return;
+    }
     var box = document.getElementById("__fatal");
     if (!box) {
       box = document.createElement("div");
@@ -184,8 +211,9 @@
       live.slice(0, Math.max(0, live.length - 4)).forEach(t => t._close ? t._close() : t.remove());
     }
     run();
+    return el;
   }
-  window.showNativeToast = (title, msg) => showToast(title, msg);
+  window.showNativeToast = (title, msg) => { showToast(title, msg); };
 
   // ---------- Range-fill helpers (neon groove) ----------
   function rangeFillPct(r) { const mn = +r.min || 0, mx = +r.max || 100; return (mx > mn ? Math.max(0, Math.min(100, (+r.value - mn) / (mx - mn) * 100)) : 0) + "%"; }
@@ -3345,6 +3373,7 @@
     clipsNative.requestClips();
     showView("gallery");
     maybeShowOnboarding();   // first-run welcome (once), over the gallery
+    window.__scBooted = true;   // the UI is up: later errors become a toast + log line, never the full-window report
 
     // 4. Capability probes + OS state — concurrently; each updates its own bit of UI as it lands.
     //    (Device pickers populate inside syncCapturePane — they were ALSO called directly here before, double-probing
