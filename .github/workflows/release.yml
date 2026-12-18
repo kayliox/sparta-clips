@@ -1,6 +1,8 @@
 # release.yml — every push to main builds a fresh one-click installer and publishes it as the newest GitHub Release.
 # The README's download button points at .../releases/latest/download/SpartaClipsSetup.exe, which always resolves to
-# the newest release — so the button is never stale. Versions are 0.1.<build number>; bump MAJOR_MINOR to move on.
+# the newest release, so the button is never stale.
+# Versions: each release bumps the last digit of the newest v*.*.* tag, and each digit stops at 9:
+# 0.2.9 -> 0.3.0 (never 0.2.10), 0.9.9 -> 1.0.0. MIN_VERSION is the floor: raise it to jump (e.g. to start 0.2.0).
 name: Build installer
 
 on:
@@ -16,13 +18,15 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  MAJOR_MINOR: "0.1"
+  MIN_VERSION: "0.2.0"
 
 jobs:
   installer:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the tags are needed to work out the next version
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -31,7 +35,20 @@ jobs:
       - name: Version
         id: v
         shell: pwsh
-        run: echo "version=$env:MAJOR_MINOR.${{ github.run_number }}" >> $env:GITHUB_OUTPUT
+        run: |
+          $tags = git tag --list "v*" | ForEach-Object { if ($_ -match '^v(\d+)\.(\d+)\.(\d+)$') { [version]"$($Matches[1]).$($Matches[2]).$($Matches[3])" } }
+          $last = $tags | Sort-Object -Descending | Select-Object -First 1
+          $min = [version]$env:MIN_VERSION
+          if (-not $last -or $last -lt $min) { $next = $min }
+          else {
+            $a = $last.Major; $b = $last.Minor; $c = $last.Build + 1
+            if ($c -gt 9) { $c = 0; $b++ }
+            if ($b -gt 9) { $b = 0; $a++ }
+            $next = [version]"$a.$b.$c"
+          }
+          $v = "$($next.Major).$($next.Minor).$($next.Build)"
+          Write-Host "last tag: $last  ->  next version: $v"
+          echo "version=$v" >> $env:GITHUB_OUTPUT
 
       - name: Ensure Inno Setup
         shell: pwsh
