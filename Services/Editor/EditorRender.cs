@@ -72,7 +72,7 @@ namespace SpartaClips
         /// <summary>As above, for an output variant (output.variants[].name, e.g. "phone"); null = the main render.
         /// Runs the analysis passes (ducking, loudness) synchronously when the project needs them.</summary>
         public static string BuildArgs(string projectJson, string outPath, string videoEncoderArgs, string? variant, out double totalSeconds)
-            => BuildCore(projectJson, outPath, videoEncoderArgs, variant, out totalSeconds, new List<string>(), null, CancellationToken.None);
+            => BuildCore(projectJson, outPath, videoEncoderArgs, variant, out totalSeconds, new List<string>(), null, CancellationToken.None, false);
 
         /// <summary>Names of the project's output variants (output.variants[].name).</summary>
         public static IReadOnlyList<string> Variants(string projectJson)
@@ -98,6 +98,28 @@ namespace SpartaClips
         public static async Task<bool> RenderAsync(string ffmpegPath, string projectJson, string outPath, string videoEncoderArgs,
                                                    IProgress<double>? progress, CancellationToken ct, string? variant)
         {
+            EditorHost.Init();
+            bool hw = false;
+            try { hw = GpuDecode(); } catch { }
+            int r = await RenderOnceAsync(ffmpegPath, projectJson, outPath, videoEncoderArgs, progress, ct, variant, hw).ConfigureAwait(false);
+            if (r < 0 && hw && !ct.IsCancellationRequested)
+            {
+                Log?.Invoke("[editor] render with GPU decoding failed, trying again with CPU decoding");
+                r = await RenderOnceAsync(ffmpegPath, projectJson, outPath, videoEncoderArgs, progress, ct, variant, false).ConfigureAwait(false);
+            }
+            return r > 0;
+        }
+
+        /// <summary>Decode video sources on the graphics card (-hwaccel; ffmpeg falls back to the CPU per stream when
+        /// the card cannot decode it, and a failed render is retried without). The app turns it off in GPU-safe
+        /// mode. BuildArgs never uses it, so the plain command stays the same.</summary>
+        public static Func<bool> GpuDecode = () => false;
+        public static string HwDecodeArgs = "-hwaccel d3d11va";
+
+        /// <summary>1 = done, 0 = failed (do not retry), -1 = ffmpeg failed.</summary>
+        private static async Task<int> RenderOnceAsync(string ffmpegPath, string projectJson, string outPath, string videoEncoderArgs,
+                                                       IProgress<double>? progress, CancellationToken ct, string? variant, bool hw)
+        {
             string? tmp = null;
             var temps = new List<string>();
             Process? p = null;
@@ -120,7 +142,7 @@ namespace SpartaClips
                 string tmpPath = tmp;
                 var built = await Task.Run(() =>
                 {
-                    string a = BuildCore(projectJson, tmpPath, videoEncoderArgs, variant, out double t, temps, full, ct);
+                    string a = BuildCore(projectJson, tmpPath, videoEncoderArgs, variant, out double t, temps, full, ct, hw);
                     return (args: a, total: t);
                 }, ct).ConfigureAwait(false);
                 string args = built.args;
@@ -188,33 +210,33 @@ namespace SpartaClips
                 if (ct.IsCancellationRequested)
                 {
                     Log?.Invoke("[editor] render cancelled");
-                    return false;
+                    return 0;
                 }
                 if (p.ExitCode != 0 || stalled || !File.Exists(tmp) || new FileInfo(tmp).Length == 0)
                 {
                     string tail;
                     lock (errLines) tail = string.Join(" | ", errLines.Skip(Math.Max(0, errLines.Count - 15)));
                     Log?.Invoke($"[editor] ffmpeg failed (exit {p.ExitCode}{(stalled ? ", stalled" : "")}): {tail}");
-                    return false;
+                    return -1;
                 }
                 // finalise like ClipFfmpeg: a real duration first (ffprobe reads any container, MKV included), then move
                 double secs = ProbeDuration(tmp);
                 if (secs <= 0)
                 {
                     Log?.Invoke("[editor] render has no duration, discarded: " + Path.GetFileName(full));
-                    return false;
+                    return 0;
                 }
                 File.Move(tmp, full, true);
                 tmp = null;
                 progress?.Report(1.0);
-                return true;
+                return 1;
             }
             catch (Exception ex)
             {
                 if (p != null) KillQuietly(p);
                 if (ct.IsCancellationRequested) Log?.Invoke("[editor] render cancelled");
                 else Log?.Invoke("[editor] render failed: " + ex.Message);
-                return false;
+                return 0;
             }
             finally
             {
@@ -260,7 +282,7 @@ namespace SpartaClips
             public double In;
             public RectD Crop, Box;
             public string Fit = "contain";
-            public double Opacity = 1, FadeIn, FadeOut, Vol = 1;
+            public double Opacity = 1, FadeIn, FadeOut, Vol = 1, Blur;
             public string? TransType;
             public double TransDur;
             public SoundDef Game = new SoundDef { On = true }, Mic = new SoundDef(), Chat = new SoundDef();
@@ -300,6 +322,7 @@ namespace SpartaClips
             public readonly List<string> Inputs = new List<string>();
             public readonly List<string> Chains = new List<string>();
             public int Label;
+            public bool HwDecode;   // decode video sources on the GPU (-hwaccel)
             public string L(string p) => "[" + p + (Label++).ToString(Inv) + "]";
             public double Sec(long frames) => (double)frames * FpsDen / FpsNum;
             public string Rate => FpsDen == 1 ? FpsNum.ToString(Inv) : FpsNum.ToString(Inv) + "/" + FpsDen.ToString(Inv);
@@ -329,16 +352,17 @@ namespace SpartaClips
         // ───────────────────────────── builder ─────────────────────────────
 
         private static string BuildCore(string projectJson, string outPath, string videoEncoderArgs, string? variant, out double totalSeconds,
-                                        List<string> temps, string? finalOutPath, CancellationToken ct)
+                                        List<string> temps, string? finalOutPath, CancellationToken ct, bool hwDecode)
         {
             JObject root = JObject.Parse(projectJson);
-            var c = new Ctx();
+            var c = new Ctx { HwDecode = hwDecode };
             var m = new Model { C = c };
             m.Version = (int)Num(root["version"], 1);
 
             // canvas (a variant brings its own size)
             var canvas = root["canvas"] as JObject ?? new JObject();
             JObject? varDef = null;
+            if (variant == "main") variant = null;   // "main" names the normal output (its item overrides apply)
             if (!string.IsNullOrEmpty(variant))
             {
                 varDef = (root["output"]?["variants"] as JArray)?.OfType<JObject>().FirstOrDefault(v => string.Equals(Str(v["name"]), variant, StringComparison.Ordinal));
@@ -388,7 +412,7 @@ namespace SpartaClips
                 int li = 0;
                 foreach (var jo0 in ia.OfType<JObject>())
                 {
-                    var jo = variant == null ? jo0 : ApplyVariant(jo0, variant);
+                    var jo = ApplyVariant(jo0, variant ?? "main");
                     var it = ParseItem(jo, li++, tracks, c);
                     if (it != null) items.Add(it);
                 }
@@ -595,7 +619,7 @@ namespace SpartaClips
             if (item["variants"]?[variant] is not JObject ov) return item;
             var r = (JObject)item.DeepClone();
             var kf = r["kf"] as JObject;
-            foreach (var name in new[] { "hidden", "fit", "opacity" })
+            foreach (var name in new[] { "hidden", "fit", "opacity", "blur" })
                 if (ov[name] != null) r[name] = ov[name]!.DeepClone();
             foreach (var name in new[] { "box", "crop" })
                 if (ov[name] != null) { r[name] = ov[name]!.DeepClone(); kf?.Remove(name); }
@@ -638,6 +662,7 @@ namespace SpartaClips
                 FadeIn = Math.Max(0, Num(jo["fadeIn"], 0)),
                 FadeOut = Math.Max(0, Num(jo["fadeOut"], 0)),
                 Vol = Math.Max(0, Num(jo["vol"], 1)),
+                Blur = kind == "audio" ? 0 : Math.Clamp(Num(jo["blur"], 0), 0, 500),
             };
             if (it.Fit != "contain" && it.Fit != "cover" && it.Fit != "fill") it.Fit = "contain";
             if (jo["trans"] is JObject tr)
@@ -787,7 +812,7 @@ namespace SpartaClips
                 double span = map.Identity ? c.Sec(n) : map.Src(localStart + n) - map.Src(localStart);
                 // -reinit_filter 0: a source whose frame size/format changes mid-stream (window captures) must not
                 // rebuild the whole timeline graph; scale copes with the change, and pins the size before a crop
-                int k = c.AddInput($"-an -sn -dn -reinit_filter 0 -ss {F(ss)} -t {F(span + 0.25)}", it.Src);
+                int k = c.AddInput($"-an -sn -dn {(c.HwDecode ? HwDecodeArgs + " " : "")}-reinit_filter 0 -ss {F(ss)} -t {F(span + 0.25)}", it.Src);
                 head = $"[{k}:v]";
                 if (!map.Identity) f.Add(SpeedSetpts(it, localStart, n));
                 string? interp = InterpFilter(c, it);
@@ -812,6 +837,8 @@ namespace SpartaClips
                     f.Add("setsar=1");
                 }
             }
+            // background blur (the phone "blur" fill): strength in pixels of a 1080 px tall canvas, like the preview
+            if (it.Blur > 0) f.Add($"gblur=sigma={F(Math.Min(300, it.Blur * c.H / 1080.0))}:steps=2");
             long abs = it.Sf + localStart;
             string lbl;
             if (it.Anim?.Op != null)
