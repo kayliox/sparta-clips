@@ -8,8 +8,14 @@
   const $ = (s, r) => (r || document).querySelector(s), $$ = (s, r) => [...(r || document).querySelectorAll(s)];
   const esc = E.esc = SC ? SC.esc : (s) => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const ICO = E.ICO;
-  const TRANSITIONS = ["fade", "dissolve", "fadeblack", "fadewhite", "wipeleft", "wiperight", "wipeup", "wipedown", "slideleft", "slideright", "slideup", "slidedown", "circleopen", "circleclose", "zoomin"];
-  const TRANS_LABEL = { fade: "Cross fade", dissolve: "Dissolve", fadeblack: "Dip to black", fadewhite: "Dip to white", wipeleft: "Wipe left", wiperight: "Wipe right", wipeup: "Wipe up", wipedown: "Wipe down", slideleft: "Slide left", slideright: "Slide right", slideup: "Slide up", slidedown: "Slide down", circleopen: "Circle open", circleclose: "Circle close", zoomin: "Zoom in" };
+  const TRANSITIONS = ["fade", "dissolve", "fadeblack", "fadewhite", "wipeleft", "wiperight", "wipeup", "wipedown", "slideleft", "slideright", "slideup", "slidedown", "circleopen", "circleclose", "zoomin", "flash", "glitch", "whippan"];
+  const TRANS_LABEL = { fade: "Cross fade", dissolve: "Dissolve", fadeblack: "Dip to black", fadewhite: "Dip to white", wipeleft: "Wipe left", wiperight: "Wipe right", wipeup: "Wipe up", wipedown: "Wipe down", slideleft: "Slide left", slideright: "Slide right", slideup: "Slide up", slidedown: "Slide down", circleopen: "Circle open", circleclose: "Circle close", zoomin: "Zoom in", flash: "Flash", glitch: "Glitch", whippan: "Whip pan" };
+  // effects pack (docs/EDITOR_PROJECT.md "Effects")
+  const ANIM_LABEL = { fade: "Fade", pop: "Pop", scale: "Scale", slideleft: "Slide left", slideright: "Slide right", slideup: "Slide up", slidedown: "Slide down", bounce: "Bounce", typewriter: "Typewriter" };
+  const ANIM_EASES = [["out", "Ease out"], ["inout", "Smooth"], ["in", "Ease in"], ["linear", "Linear"]];
+  const LOOK_LABEL = { vivid: "Vivid", cinematic: "Cinematic", warm: "Warm", cold: "Cold", bw: "Black and white" };
+  const FX_LABEL = { shake: "Shake", punch: "Zoom punch", flash: "Flash" };
+  const SHAPE_LABEL = { rect: "Box", ellipse: "Circle", line: "Line", arrow: "Arrow" };
   const PRESETS = ["21:9", "16:9", "4:3", "9:16", "1:1"];
   const LAYOUTS = [["full", "Full"], ["center", "Center"], ["left", "Left half"], ["right", "Right half"], ["top", "Top half"], ["bottom", "Bottom half"], ["pip-tl", "PiP top left"], ["pip-tr", "PiP top right"], ["pip-bl", "PiP bottom left"], ["pip-br", "PiP bottom right"]];
   const EASES = [["inout", "Smooth"], ["linear", "Linear"], ["in", "Ease in"], ["out", "Ease out"], ["hold", "Hold"]];
@@ -46,6 +52,10 @@
     ] },
     { id: "add", label: "Add", tools: [
       { id: "text", label: "Add text", key: "T", icon: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>', act: () => E.addText() },
+      { id: "effects", label: "Effects: lower third, counter, shapes, blur, freeze, shake, looks", icon: '<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>', act: () => {
+        const b = $('.ed-tool[data-tool-id="effects"]'), r = b && b.offsetParent ? b.getBoundingClientRect() : null;
+        E.effectsMenu(r ? r.left : innerWidth / 2 - 100, r ? r.bottom + 4 : 120);
+      } },
       { id: "photo", label: "Add photo", icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>', act: () => pickMedia("image") },
       { id: "music", label: "Add music", icon: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>', act: () => pickMedia("audio") },
       { id: "marker", label: "Marker at the playhead", key: "M", icon: '<path d="M6 3h12v13l-6 5-6-5z"/>', act: () => addMarker() },
@@ -212,6 +222,80 @@
     const r = await E.apply(ops, "Add text");
     await afterAdd(r);
     if (r && r.ok) setTimeout(() => { const ta = $(".ed-insp textarea[data-b='text.value']"); if (ta) { ta.focus(); ta.select(); } }, 60);
+  };
+  // ── effects pack: add things (the Effects menu, the bin's Effects button and the API all end in ops) ──
+  /** A drawn item (text, shape, region) at the playhead on a free video track; selects it. */
+  async function addDrawn(item, label, dur) {
+    const at = E.snapFrame(E.pv.now()), d = dur || 4;
+    const tr = freeVideoTrack(at, d);
+    const ops = []; if (tr.add) ops.push(tr.add);
+    ops.push({ op: "add_item", item: Object.assign({ track: tr.id, start: at, dur: d }, item) });
+    const r = await E.apply(ops, label);
+    return afterAdd(r);
+  }
+  E.addShape = async (kind) => {
+    const ids = await addDrawn({ type: "shape", shape: { kind: kind || "rect", draw: { on: kind === "arrow" || kind === "line", dur: 0.6 } }, box: kind === "line" || kind === "arrow" ? { x: 0.3, y: 0.42, w: 0.4, h: 0.16 } : { x: 0.35, y: 0.3, w: 0.3, h: 0.4 } }, "Add " + (SHAPE_LABEL[kind] || "shape").toLowerCase());
+    if (ids.length) setTimeout(() => E.focusSection("shape"), 60);
+  };
+  E.addRegion = async (mode) => {
+    const ids = await addDrawn({ type: "region", region: { mode: mode === "pixelate" ? "pixelate" : "blur" } }, mode === "pixelate" ? "Add pixelate region" : "Add blur region");
+    if (ids.length) setTimeout(() => E.focusSection("region"), 60);
+  };
+  E.addLowerThird = async () => {
+    const at = E.snapFrame(E.pv.now()), tr = freeVideoTrack(at, 5);
+    const ops = []; if (tr.add) ops.push(tr.add);
+    ops.push({ op: "add_lower_third", track: tr.id, start: at, dur: 5 });
+    const r = await E.apply(ops, "Add lower third");
+    const ids = await afterAdd(r);
+    if (ids.length) setTimeout(() => { const ta = $(".ed-insp textarea[data-b='text.value']"); if (ta) { ta.focus(); ta.select(); } }, 60);
+  };
+  E.addCounter = async () => {
+    const ids = await addDrawn({ type: "text", text: { value: "Kills: {n}", align: "left", size: 0.06, counter: { on: true, mode: "markers", from: 0, step: 1, decimals: 0 } }, box: { x: 0.04, y: 0.05, w: 0.4, h: 0.12 } }, "Add counter", Math.max(4, E.duration() - E.pv.now()));
+    if (ids.length) setTimeout(() => E.focusSection("counter"), 60);
+  };
+  const LOWER_THIRD_STYLE = (it) => ({
+    box: { x: 0.04, y: 0.72, w: 0.56, h: 0.2 }, fadeIn: 0, fadeOut: 0,
+    text: { align: "left", size: 0.06, subSize: 0.034, sub: (it.text && it.text.sub) || "Clutch of the night", accent: (it.text && it.text.accent) || "#ff3b30", subColor: "#d9d9de",
+      outline: { on: false }, bg: { on: true, color: "#101014", opacity: 0.72, pad: 0.35, radius: 0.12 } },
+    anim: { in: { type: "slideright", dur: 0.5, ease: "out" }, out: { type: "fade", dur: 0.4, ease: "out" } },
+  });
+  /** The clip under the playhead (the selected one first) for clip effects. */
+  function clipAtPlayhead(pictures) {
+    const T = E.pv.now(), ok = (i) => i && (pictures ? hasPicture(i) : E.kind(i) === "video" && !E.isHold(i)) && T >= i.start && T < E.end(i);
+    const s = selOne(); if (ok(s)) return s;
+    return pv.activeVisuals(T, E.variant).filter(ok).pop() || null;
+  }
+  async function freezeAt(it) {
+    const r = await E.apply({ op: "freeze_frame", id: it.id, t: E.snapFrame(Math.max(it.start, Math.min(E.end(it) - 1 / E.fps(), E.pv.now()))), hold: ui.freezeHold || 2 }, "Freeze frame");
+    if (r && r.ok) { const ids = await E.whenCreated(r); const hold = ids.map(E.item).find(i => i && E.isHold(i)); if (hold) { E.sel = new Set([hold.id]); E.emitSel(); tl.flashIds([hold.id]); } }
+  }
+  function clipFx(type) {
+    const it = clipAtPlayhead(true); if (!it) { E.toast("Effects", "Put the playhead over a clip or photo first."); return; }
+    const d = FX_DEF[type].dur, lt = Math.max(0, Math.min(Math.max(0, it.dur - Math.min(d, it.dur)), E.pv.now() - it.start));
+    E.apply({ op: "update_item", id: it.id, set: { fx: (it.fx || []).concat([Object.assign({ type, t: r3(lt) }, FX_DEF[type])]) } }, FX_LABEL[type]);
+    E.sel = new Set([it.id]); E.emitSel(); setTimeout(() => E.focusSection("camera"), 60);
+  }
+  /** The Effects menu (top bar and the bin's Effects button). */
+  E.effectsMenu = (x, y) => {
+    const clip = clipAtPlayhead(false), pic = clipAtPlayhead(true);
+    E.menu(x, y, [
+      ["Lower third", () => E.addLowerThird()],
+      ["Counter (Kills: 1, 2, 3)", () => E.addCounter()],
+      "-",
+      ["Arrow", () => E.addShape("arrow")],
+      ["Circle", () => E.addShape("ellipse")],
+      ["Box", () => E.addShape("rect")],
+      ["Line", () => E.addShape("line")],
+      "-",
+      ["Blur a region", () => E.addRegion("blur")],
+      ["Pixelate a region", () => E.addRegion("pixelate")],
+      "-",
+      ["Freeze frame here (" + (ui.freezeHold || 2) + " s)", () => clip && freezeAt(clip), !clip],
+      ["Shake here", () => clipFx("shake"), !pic],
+      ["Zoom punch here", () => clipFx("punch"), !pic],
+      ["Flash here", () => clipFx("flash"), !pic],
+      ["Colour and looks", () => { E.sel = new Set([pic.id]); E.emitSel(); setTimeout(() => E.focusSection("color"), 60); }, !pic],
+    ]);
   };
   E.addKeyframeAt = (it, t) => {
     if (!it || !E.isVisual(it)) return;
@@ -675,12 +759,14 @@
         + `<button class="gal-btn" data-pick="audio" title="Add music (MP3, WAV, M4A, FLAC, OGG)">${ICO.note}<span>Music</span></button>`
         + `<button class="gal-btn" data-pick="video" title="Add a video file from anywhere">${ICO.film}<span>Video</span></button>`
         + `<button class="gal-btn" data-add-text title="Add a text title at the playhead (T)"><b style="font-size:14px">T</b><span>Text</span></button>`
-        + `<button class="gal-btn" data-add-cap title="Add captions (auto-captions when available)">${ICO.cc}<span>Captions</span></button></div>`
+        + `<button class="gal-btn" data-add-cap title="Add captions (auto-captions when available)">${ICO.cc}<span>Captions</span></button>`
+        + `<button class="gal-btn" data-add-fx title="Lower third, counter, shapes, blur, freeze frame, shake, looks">${svg('<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/>')}<span>Effects</span></button></div>`
         + (used.size ? `<div class="ed-media-list">` + [...used].map(([p, k]) => `<div class="ed-media" draggable="true" data-path="${esc(p)}" data-kind="${k}" title="${esc(p)}&#10;Click to add, or drag onto the timeline"><span class="ed-media-ico">${k === "audio" ? ICO.note : k === "image" ? svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>') : ICO.film}</span><span class="ed-media-n">${esc(E.fileName(p))}</span></div>`).join("") + `</div>`
           : `<div class="ed-bin-empty">Photos, music and videos you add show up here.</div>`);
       $$("[data-pick]", box).forEach(b => b.addEventListener("click", () => E.native ? E.bridge().EditorPickMedia(b.dataset.pick) : E.toast("Media", "Needs the app")));
       $("[data-add-text]", box).addEventListener("click", () => E.addText());
       $("[data-add-cap]", box).addEventListener("click", () => E.generateCaptions(capItem(), ui.capSrc));
+      $("[data-add-fx]", box).addEventListener("click", (e) => { const r = e.currentTarget.getBoundingClientRect(); E.effectsMenu(r.left, r.bottom + 4); });
       $$(".ed-media", box).forEach(el => {
         const m = { kind: el.dataset.kind, path: el.dataset.path, dur: el.dataset.kind === "image" ? 5 : 10 };
         el.addEventListener("click", () => E.addMedia(m));
@@ -756,7 +842,7 @@
     const ov = $("#edOv"); if (!ov || !E.P) return;
     const it = selOne();
     const show = it && E.isVisual(it) && !E.isCaption(it) && itemVisibleNow(it) && !pv.playing && !isFs();
-    const crop = show && ui.crop && E.kind(it) !== "text";
+    const crop = show && ui.crop && hasPicture(it);
     if (!show) { if (_ovSig) { ov.innerHTML = ""; _ovSig = ""; } pv.cropEdit = null; return; }
     const g = liveGeom(it);
     const W = ov.clientWidth, H = ov.clientHeight;
@@ -798,7 +884,8 @@
     ov.addEventListener("dblclick", (e) => {
       const it = pickAt(e); if (!it) return;
       if (E.kind(it) === "text") { E.sel = new Set([it.id]); E.emitSel(); setTimeout(() => { const ta = $(".ed-insp textarea[data-b='text.value']"); ta && (ta.focus(), ta.select()); }, 30); }
-      else if (E.kind(it) !== "text") { ui.crop = !ui.crop; renderOverlay(); renderInspector(); }
+      else if (E.kind(it) === "shape" || E.kind(it) === "region") { E.sel = new Set([it.id]); E.emitSel(); setTimeout(() => E.focusSection(E.kind(it)), 30); }
+      else { ui.crop = !ui.crop; renderOverlay(); renderInspector(); }
     });
     ov.addEventListener("contextmenu", (e) => {
       e.preventDefault();
@@ -844,7 +931,7 @@
     }
     if (!it || pv.playing) return;
     const g = liveGeom(it);
-    const crop = ui.crop && E.kind(it) !== "text";
+    const crop = ui.crop && hasPicture(it);
     // Ctrl+drag on a picture: move the picture inside its box (pan the crop); the box stays put
     const panView = !handle && !crop && !g.auto && (e.ctrlKey || e.metaKey) && hasPicture(it);
     const mode = handle ? handle.dataset.h : panView ? "view" : "move";
@@ -1360,6 +1447,11 @@
       ramp: it.ramp ? it.ramp.length : 0, trans: !!it.trans, phone: E.hasPhone(), pv: !!(it.variants && it.variants.phone), pair: !!it.phonePair,
       au: it.audio ? ["mic", "chat"].map(k => !!(it.audio[k] && it.audio[k].path)) : 0, duck: !!(it.duck && it.duck.on), ol: it.text ? [!!(it.text.outline || {}).on, !!(it.text.bg || {}).on, !!(it.text.shadow || {}).on] : 0,
       cs: it.__cap ? JSON.stringify(((E.track(it.__cap) || {}).style || {}).outline) + ((E.track(it.__cap) || {}).style || {}).bg?.on : 0,
+      // effects pack: what changes which rows show
+      fxs: [it.anim ? [!!it.anim.in, !!it.anim.out] : 0, (it.fx || []).map(f => f.type).join(), !!it.color, !!it.hold,
+        it.shape ? [it.shape.kind, (it.shape.stroke || {}).on !== false, !!(it.shape.fill || {}).on, !!(it.shape.draw || {}).on] : 0,
+        it.region ? it.region.mode : 0,
+        it.text ? [!!it.text.sub, !!it.text.accent, it.text.counter ? [it.text.counter.on !== false, it.text.counter.mode, (it.text.counter.keys || []).length] : 0] : 0],
     };
   }
   // binding: key → {get, set(v, live)}
@@ -1432,9 +1524,10 @@
     let h = row("Start", num("start", 0.01, 0, null, "s")) + row("Length", num("dur", 0.01, 0.05, null, "s"));
     if (E.kind(it) === "video" || E.kind(it) === "audio") {
       bind("in", () => r3(it.in || 0), (v) => upd(it.id, { in: Math.max(0, Math.min((+it.srcDur || 1e9) - 0.05, +v)) }, "Source in"));
-      h += row("From source", num("in", 0.01, 0, null, "s"), "Where in the source file this item starts");
+      h += E.isHold(it) ? row("Frame at", num("in", 0.01, 0, null, "s"), "The moment of the source file this freeze frame shows")
+        : row("From source", num("in", 0.01, 0, null, "s"), "Where in the source file this item starts");
     }
-    if (E.kind(it) !== "audio") {
+    if (E.kind(it) !== "audio" && E.kind(it) !== "region") {
       bind("fadeIn", () => r3(it.fadeIn || 0), (v) => upd(it.id, { fadeIn: Math.max(0, +v) }, "Fade in"));
       bind("fadeOut", () => r3(it.fadeOut || 0), (v) => upd(it.id, { fadeOut: Math.max(0, +v) }, "Fade out"));
       h += row("Fade in / out", `${num("fadeIn", 0.05, 0, null)}${num("fadeOut", 0.05, 0, null, "s")}`, "Picture fades (drag the dots on the timeline item too)");
@@ -1447,17 +1540,26 @@
     let title, sub = "", full = "";
     const stem = it.clip ? String(it.clip).replace(/\.[^.]+$/, "") : "";
     if (k === "video" && it.clip && SC && (!it.name || it.name === stem)) { const l = clipLines({ name: it.clip }); title = l.title; sub = [l.kind, l.meta].filter(Boolean).join(" · "); full = it.clip; }
-    else { title = k === "video" ? (it.name || E.fileName(it.src)) : k === "image" ? E.fileName(it.src) : "Text"; full = it.src || ""; }
-    let h = `<div class="ed-insp-h"${full ? ` title="${esc(full)}"` : ""}><span class="ed-kind ${k}">${k === "video" ? "Clip" : k === "image" ? "Photo" : "Text"}</span><span class="ed-insp-t"><span>${esc(title || "")}</span>${sub ? `<span class="ed-insp-sub">${esc(sub)}</span>` : ""}</span></div>`;
+    else {
+      title = k === "video" ? (it.name || E.fileName(it.src)) : k === "image" ? E.fileName(it.src) : k === "shape" ? SHAPE_LABEL[(it.shape || {}).kind || "rect"] || "Shape"
+        : k === "region" ? ((it.region || {}).mode === "pixelate" ? "Pixelate" : "Blur") + " region" : "Text";
+      full = it.src || "";
+    }
+    const kindName = k === "video" ? (E.isHold(it) ? "Freeze" : "Clip") : k === "image" ? "Photo" : k === "shape" ? "Shape" : k === "region" ? "Region" : "Text";
+    let h = `<div class="ed-insp-h"${full ? ` title="${esc(full)}"` : ""}><span class="ed-kind ${k}">${kindName}</span><span class="ed-insp-t"><span>${esc(title || "")}</span>${sub ? `<span class="ed-insp-sub">${esc(sub)}</span>` : ""}</span></div>`;
     if (V === "phone") h += `<div class="ed-note">Editing the <b>phone version</b>. Position and crop changes here only affect the 9:16 export.</div>`;
-    if (k === "text") h += textSection(it);
+    if (k === "text") h += textSection(it) + lowerThirdSection(it) + counterSection(it);
+    if (k === "shape") h += shapeSection(it);
+    if (k === "region") h += regionSection(it);
     h += sec("time", "Timing", timingRows(it));
-    if (k === "video") h += speedSection(it);
+    if (k === "video" && !E.isHold(it)) h += speedSection(it);
     h += layoutSection(it);
-    if (k !== "text") h += cropSection(it);
+    if (hasPicture(it)) h += cropSection(it);
+    if (k !== "region") h += animSection(it);
+    if (hasPicture(it)) h += colorSection(it) + cameraSection(it);
     h += kfSection(it);
-    h += transSection(it);
-    if (k === "video") h += audioSection(it);
+    if (k !== "region") h += transSection(it);
+    if (k === "video" && !E.isHold(it)) h += audioSection(it);
     if (k === "video") h += sec("captions", "Captions", capGenHtml(true) + `<div class="ed-hint">Makes captions from this clip's sound, timed word by word.</div>`, false);
     if (E.hasPhone() || k === "video") h += phoneSection(it);
     h += `<div class="ed-btnrow ed-btnrow-even"><button class="gal-btn" data-act="split" title="Split at the playhead (S)">Split</button><button class="gal-btn" data-act="dup" title="Ctrl+D">Duplicate</button><button class="gal-btn" data-act="del" title="Delete">Delete</button></div>`;
@@ -1535,10 +1637,10 @@
       return upd(it.id, { opacity: +v }, "Opacity", mk(it.id, "op"));
     });
     return sec("layout", "Position", `<div class="ed-lay-grid">${LAYOUTS.map(([k, l]) => `<button class="ed-lay" data-layout="${k}" title="${l}">${layIcon(k)}</button>`).join("")}</div>`
-      + (E.kind(it) !== "text" ? row("Fit", segb("fit", [["contain", "Fit", "Show the whole picture"], ["cover", "Fill", "Fill the box, cut the edges"], ["fill", "Stretch", "Stretch to the box"]])) : "")
+      + (hasPicture(it) ? row("Fit", segb("fit", [["contain", "Fit", "Show the whole picture"], ["cover", "Fill", "Fill the box, cut the edges"], ["fill", "Stretch", "Stretch to the box"]])) : "")
       + row("X / Y", `${num("box.x", 0.5, -100, 200)}${num("box.y", 0.5, -100, 200, "%")}`)
       + row("W / H", `${num("box.w", 0.5, 1, 300)}${num("box.h", 0.5, 1, 300, "%")}`)
-      + row("Opacity", range("opacity", 0, 1, 0.01))
+      + (E.kind(it) !== "region" ? row("Opacity", range("opacity", 0, 1, 0.01)) : "")
       + (g.auto ? `<div class="ed-hint">Phone: this full-frame clip is cropped to 9:16 automatically. Drag it in the preview to pan.</div>` : `<div class="ed-hint">Drag in the preview to move; handles resize (Shift keeps the shape, Alt turns snapping off).</div>`));
   }
   function layIcon(k) {
@@ -1573,9 +1675,10 @@
     for (const p of ["box", "crop", "opacity"]) for (const k of ((it.kf || {})[p] || [])) list.push({ p, k });
     list.sort((a, b) => a.k.t - b.k.t);
     const name = { box: "Position", crop: "Zoom / pan", opacity: "Opacity" };
-    return sec("kf", "Keyframes (zoom / pan)", `<div class="ed-hint">Keyframes animate position, crop (zoom / pan) and opacity. With keyframes on, moving or cropping in the preview sets a keyframe at the playhead.</div>`
-      + `<div class="ed-btnrow"><button class="ed-mini" data-kf-add="box" title="Keyframe the position here (Shift+K)">◆ Position</button><button class="ed-mini" data-kf-add="crop" title="Keyframe the crop here (zoom / pan)">◆ Zoom / pan</button><button class="ed-mini" data-kf-add="opacity" title="Keyframe the opacity here">◆ Opacity</button></div>`
-      + `<div class="ed-btnrow"><button class="ed-mini" data-act="zoom-in" title="Slow zoom in over the whole item">Ken Burns zoom in</button><button class="ed-mini" data-act="zoom-punch" title="Quick punch-in at the playhead">Punch in here</button></div>`
+    const pic = hasPicture(it), reg = E.kind(it) === "region";
+    return sec("kf", pic ? "Keyframes (zoom / pan)" : "Keyframes", `<div class="ed-hint">${pic ? "Keyframes animate position, crop (zoom / pan) and opacity. With keyframes on, moving or cropping in the preview sets a keyframe at the playhead." : reg ? "Keyframes move the region over time (to follow something on screen). Moving it in the preview sets a keyframe at the playhead." : "Keyframes animate position and opacity. Moving it in the preview sets a keyframe at the playhead."}</div>`
+      + `<div class="ed-btnrow"><button class="ed-mini" data-kf-add="box" title="Keyframe the position here (Shift+K)">◆ Position</button>${pic ? `<button class="ed-mini" data-kf-add="crop" title="Keyframe the crop here (zoom / pan)">◆ Zoom / pan</button>` : ""}${reg ? "" : `<button class="ed-mini" data-kf-add="opacity" title="Keyframe the opacity here">◆ Opacity</button>`}</div>`
+      + (pic ? `<div class="ed-btnrow"><button class="ed-mini" data-act="zoom-in" title="Slow zoom in over the whole item">Ken Burns zoom in</button><button class="ed-mini" data-act="zoom-punch" title="Quick punch-in at the playhead">Punch in here</button></div>` : "")
       + row("Curve", select("kfEase", EASES), "The curve of the next keyframe you set")
       + (list.length ? `<div class="ed-list">` + list.map(({ p, k }) => `<div class="ed-li${Math.abs(k.t - lt) < 0.02 ? " on" : ""}"><span class="ed-kf-dot ${p}">◆</span><span class="ed-li-t">${E.fmt(it.start + k.t, true)}</span><span class="ed-li-n">${name[p]} · ${esc((EASES.find(e => e[0] === k.ease) || ["", "Linear"])[1])}</span><button class="ed-mini" data-kf-go="${k.t}">Go</button><button class="ed-mini" data-kf-del="${p}|${k.t}">✕</button></div>`).join("") + `</div>` : ""), !!it.kf);
   }
@@ -1586,6 +1689,132 @@
       + (it.trans ? row("Length", num("trans.dur", 0.05, 0.05, 10, "s")) : "")
       + `<div class="ed-hint">Pick a type to overlap this item with the one before it. Right-click an item for a quick cross fade.</div>`, !!it.trans);
   }
+  // ── effects pack sections ──
+  function animSection(it) {
+    const an = () => it.anim || {};
+    const types = Object.keys(ANIM_LABEL).filter(t => t !== "typewriter" || E.kind(it) === "text");
+    let h = "";
+    for (const side of ["in", "out"]) {
+      const cur = () => an()[side] || null;
+      bind("anim." + side + ".type", () => (cur() && cur().type) || "none", (v) => {
+        if (v === "none") return cur() ? upd(it.id, { anim: { [side]: null } }, "Animation off") : null;
+        const o = cur() || {};
+        return upd(it.id, { anim: { [side]: { type: v, dur: o.dur || 0.5, ease: o.ease || "out" } } }, (side === "in" ? "In" : "Out") + " animation");
+      });
+      bind("anim." + side + ".dur", () => r3((cur() || {}).dur || 0.5), (v) => cur() && upd(it.id, { anim: { [side]: { dur: Math.max(0.05, Math.min(10, +v || 0.5)) } } }, "Animation length"));
+      bind("anim." + side + ".ease", () => (cur() || {}).ease || "out", (v) => cur() && upd(it.id, { anim: { [side]: { ease: v } } }, "Animation curve"));
+      h += row(side === "in" ? "In" : "Out", select("anim." + side + ".type", [["none", "None"]].concat(types.map(t => [t, ANIM_LABEL[t]]))), side === "in" ? "How it comes in" : "How it goes out (the in animation played backwards)");
+      if (an()[side]) h += row("", `${num("anim." + side + ".dur", 0.05, 0.05, 10, "s")}${select("anim." + side + ".ease", ANIM_EASES)}`, "Length and curve");
+    }
+    return sec("anim", "Animation", h + `<div class="ed-hint">Plays at the start and end of the item, on top of its fades and keyframes.</div>`, !!(it.anim && (it.anim.in || it.anim.out)));
+  }
+  function colorSection(it) {
+    const c = () => it.color || {};
+    bind("col.look", () => it.color ? (c().look || "custom") : "none", (v) => v === "custom" ? null : E.apply({ op: "set_look", id: it.id, look: v }, v === "none" ? "Remove look" : "Look: " + (LOOK_LABEL[v] || v)));
+    const sl = [["brightness", "Brightness", -1, 1, 0], ["contrast", "Contrast", 0, 2, 1], ["saturation", "Saturation", 0, 2, 1], ["warmth", "Warmth", -1, 1, 0], ["vignette", "Vignette", 0, 1, 0]];
+    for (const [k, , , , def] of sl) bind("col." + k, () => c()[k] == null ? def : +c()[k], (v) => upd(it.id, { color: { [k]: Math.round(+v * 1000) / 1000, look: "custom" } }, "Colour", mk(it.id, "col" + k)));
+    return sec("color", "Colour", row("Look", select("col.look", [["none", "None"]].concat(Object.keys(LOOK_LABEL).map(k => [k, LOOK_LABEL[k]]), [["custom", "Custom"]])), "A ready-made colour look; the sliders fine-tune it")
+      + sl.map(([k, label, lo, hi]) => row(label, range("col." + k, lo, hi, 0.01))).join("")
+      + `<div class="ed-btnrow"><button class="ed-mini" data-act="col-reset"${it.color ? "" : " disabled"}>Reset colour</button></div>`, !!it.color);
+  }
+  const FX_DEF = { shake: { dur: 1, amount: 0.5, speed: 8 }, punch: { dur: 0.6, amount: 0.15 }, flash: { dur: 0.35, amount: 1, color: "#ffffff" } };
+  function setFx(it, i, patch, label, merge) {
+    const fx = (it.fx || []).map(f => Object.assign({}, f));
+    if (patch == null) fx.splice(i, 1); else Object.assign(fx[i], patch);
+    return upd(it.id, { fx: fx.length ? fx : null }, label || "Camera effect", merge);
+  }
+  function cameraSection(it) {
+    const fx = it.fx || [];
+    bind("freezeHold", () => String(ui.freezeHold || 2), (v) => { ui.freezeHold = +v; });
+    const rows = fx.map((f, i) => {
+      const ty = String(f.type || "shake");
+      bind("fx." + i + ".t", () => r3(f.t || 0), (v) => setFx(it, i, { t: Math.max(0, Math.min(it.dur, +v || 0)) }, "Move effect"));
+      bind("fx." + i + ".dur", () => r3(f.dur || FX_DEF[ty].dur), (v) => setFx(it, i, { dur: Math.max(0.05, Math.min(10, +v || FX_DEF[ty].dur)) }, "Effect length"));
+      bind("fx." + i + ".amount", () => f.amount == null ? FX_DEF[ty].amount : +f.amount, (v) => setFx(it, i, { amount: +v }, "Effect strength", mk(it.id, "fxa" + i)));
+      return `<div class="ed-fx-item"><div class="ed-fx-h"><span class="ed-fx-n">${esc(FX_LABEL[ty] || ty)}</span><button class="ed-mini" data-fx-go="${i}" title="Go to this effect">Go</button><button class="ed-mini" data-fx-del="${i}" title="Remove this effect" aria-label="Remove this effect">✕</button></div>`
+        + row("At / length", `${num("fx." + i + ".t", 0.05, 0, null)}${num("fx." + i + ".dur", 0.05, 0.05, 10, "s")}`, "Start (from the item start) and length")
+        + row("Strength", range("fx." + i + ".amount", 0, 1, 0.01)) + `</div>`;
+    }).join("");
+    const holdOpts = [["1", "1 s"], ["2", "2 s"], ["3", "3 s"], ["5", "5 s"]];
+    return sec("camera", "Camera effects", (rows ? `<div class="ed-fx-list">${rows}</div>` : `<div class="ed-hint">Shake, zoom punch and flash at moments of the clip.</div>`)
+      + `<div class="ed-btnrow"><button class="ed-mini" data-fx-add="shake" title="Camera shake at the playhead">+ Shake</button><button class="ed-mini" data-fx-add="punch" title="A quick zoom in and back out at the playhead">+ Zoom punch</button><button class="ed-mini" data-fx-add="flash" title="A white flash at the playhead">+ Flash</button></div>`
+      + (E.kind(it) === "video" && !E.isHold(it) ? row("Freeze frame", `<span class="ed-inline-ctl">${select("freezeHold", holdOpts)}<button class="ed-mini" data-act="freeze" title="Stop on the frame at the playhead, then play on (the rest of the track moves later)">Freeze here</button></span>`, "Holds the frame at the playhead") : ""), fx.length > 0);
+  }
+  const LINE_DIRS = { lr: [0.05, 0.5, 0.95, 0.5], rl: [0.95, 0.5, 0.05, 0.5], tb: [0.5, 0.05, 0.5, 0.95], bt: [0.5, 0.95, 0.5, 0.05], d1: [0.05, 0.05, 0.95, 0.95], d2: [0.05, 0.95, 0.95, 0.05] };
+  function lineDir(ln) {
+    ln = ln || {};
+    const v = [ln.x1 == null ? 0.05 : +ln.x1, ln.y1 == null ? 0.5 : +ln.y1, ln.x2 == null ? 0.95 : +ln.x2, ln.y2 == null ? 0.5 : +ln.y2];
+    for (const k in LINE_DIRS) if (LINE_DIRS[k].every((x, i) => Math.abs(x - v[i]) < 1e-3)) return k;
+    return "";
+  }
+  function shapeSection(it) {
+    const s = () => it.shape || {}, sset = (patch, label, merge) => upd(it.id, { shape: patch }, label, merge);
+    const kind = s().kind || "rect", closed = kind === "rect" || kind === "ellipse";
+    bind("sh.kind", () => kind, (v) => sset(v === "line" || v === "arrow" ? { kind: v, line: (s().line || { x1: 0.05, y1: 0.5, x2: 0.95, y2: 0.5 }) } : { kind: v }, "Shape: " + SHAPE_LABEL[v]));
+    bind("sh.st", () => (s().stroke || {}).on !== false, (v) => sset({ stroke: { on: v } }, v ? "Outline on" : "Outline off"));
+    bind("sh.stc", () => (s().stroke || {}).color || "#ff3b30", (v) => sset({ stroke: { color: v } }, "Outline colour", mk(it.id, "shc")));
+    bind("sh.stw", () => +(s().stroke || {}).width || 0.008, (v) => sset({ stroke: { width: +v } }, "Outline width", mk(it.id, "shw")));
+    bind("sh.fi", () => !!(s().fill || {}).on, (v) => sset({ fill: { on: v } }, v ? "Fill on" : "Fill off"));
+    bind("sh.fic", () => (s().fill || {}).color || "#ff3b30", (v) => sset({ fill: { color: v } }, "Fill colour", mk(it.id, "sfc")));
+    bind("sh.fio", () => (s().fill || {}).opacity == null ? 0.35 : +(s().fill || {}).opacity, (v) => sset({ fill: { opacity: +v } }, "Fill opacity", mk(it.id, "sfo")));
+    bind("sh.rad", () => +s().radius || 0, (v) => sset({ radius: +v }, "Corner radius", mk(it.id, "srd")));
+    bind("sh.dir", () => lineDir(s().line), (v) => { const d = LINE_DIRS[v]; if (d) sset({ line: { x1: d[0], y1: d[1], x2: d[2], y2: d[3] } }, "Direction"); });
+    bind("sh.head", () => s().head == null ? 0.035 : +s().head, (v) => sset({ head: +v }, "Arrow head", mk(it.id, "shh")));
+    bind("sh.dr", () => !!(s().draw || {}).on, (v) => sset({ draw: { on: v, dur: (s().draw || {}).dur || 0.6 } }, v ? "Draw on" : "Draw on off"));
+    bind("sh.drd", () => r3((s().draw || {}).dur || 0.6), (v) => sset({ draw: { dur: Math.max(0.05, Math.min(10, +v || 0.6)) } }, "Draw on length"));
+    const st = s().stroke || {}, fi = s().fill || {};
+    return sec("shape", "Shape", row("Shape", segb("sh.kind", Object.keys(SHAPE_LABEL).map(k => [k, SHAPE_LABEL[k]])))
+      + row("Outline", `<span class="ed-inline-ctl">${toggle("sh.st", "Outline")}${st.on !== false ? color("sh.stc") + range("sh.stw", 0.002, 0.04, 0.001) : ""}</span>`, "Line colour and width")
+      + (closed ? row("Fill", `<span class="ed-inline-ctl">${toggle("sh.fi", "Fill")}${fi.on ? color("sh.fic") + range("sh.fio", 0, 1, 0.05) : ""}</span>`, "Fill colour and opacity") : "")
+      + (kind === "rect" ? row("Corners", range("sh.rad", 0, 0.5, 0.01), "Round the corners") : "")
+      + (kind === "line" || kind === "arrow" ? row("Direction", select("sh.dir", [["", "Custom"], ["lr", "Left to right"], ["rl", "Right to left"], ["tb", "Top to bottom"], ["bt", "Bottom to top"], ["d1", "Down right"], ["d2", "Up right"]]), "Which way it points inside its box") : "")
+      + (kind === "arrow" ? row("Head", range("sh.head", 0.01, 0.1, 0.002), "Size of the arrow head") : "")
+      + row("Draw on", `<span class="ed-inline-ctl">${toggle("sh.dr", "Draw on")}${(s().draw || {}).on ? num("sh.drd", 0.05, 0.05, 10, "s") : ""}</span>`, "Draws the line in at the start of the item"));
+  }
+  function regionSection(it) {
+    const r = () => it.region || {};
+    bind("rg.mode", () => r().mode === "pixelate" ? "pixelate" : "blur", (v) => upd(it.id, { region: { mode: v, amount: v === "pixelate" ? 24 : 18 } }, v === "pixelate" ? "Pixelate" : "Blur"));
+    bind("rg.amount", () => r().amount == null ? (r().mode === "pixelate" ? 24 : 18) : +r().amount, (v) => upd(it.id, { region: { amount: +v } }, "Region strength", mk(it.id, "rga")));
+    return sec("region", "Region", row("Effect", segb("rg.mode", [["blur", "Blur", "Blur what is under the box"], ["pixelate", "Pixelate", "Big square pixels over what is under the box"]]))
+      + row(r().mode === "pixelate" ? "Block size" : "Strength", range("rg.amount", 2, 120, 1), "In pixels of a 1080p picture")
+      + `<div class="ed-hint">Hides a name, a chat or a number. It changes everything below it (lower tracks and earlier items). Set position keyframes to follow something that moves.</div>`);
+  }
+  function lowerThirdSection(it) {
+    const t = () => it.text || {}, tset = (patch, label, merge) => upd(it.id, { text: patch }, label, merge);
+    bind("lt.sub", () => t().sub || "", (v, live) => tset({ sub: v ? v : null }, "Second line", live ? mk(it.id, "lts") : ""));
+    bind("lt.subc", () => t().subColor || "#d9d9de", (v) => tset({ subColor: v }, "Second line colour", mk(it.id, "ltc")));
+    bind("lt.subs", () => t().subSize == null ? (+t().size || 0.075) * 0.55 : +t().subSize, (v) => tset({ subSize: +v }, "Second line size", mk(it.id, "ltz")));
+    bind("lt.acc", () => !!t().accent, (v) => tset({ accent: v ? "#ff3b30" : null }, v ? "Accent bar on" : "Accent bar off"));
+    bind("lt.accc", () => t().accent || "#ff3b30", (v) => tset({ accent: v }, "Accent colour", mk(it.id, "lta")));
+    return sec("lower", "Lower third", `<textarea class="ed-ta" data-b="lt.sub" rows="2" spellcheck="true" placeholder="Second line (smaller), e.g. a title"></textarea>`
+      + (t().sub ? row("Second line", `<span class="ed-inline-ctl">${color("lt.subc")}${range("lt.subs", 0.015, 0.15, 0.002)}</span>`, "Colour and size of the second line") : "")
+      + row("Accent bar", `<span class="ed-inline-ctl">${toggle("lt.acc", "Accent bar")}${t().accent ? color("lt.accc") : ""}</span>`, "A coloured bar on the left of the text")
+      + `<div class="ed-btnrow"><button class="ed-mini" data-act="lt-style" title="Bottom left, dark box, accent bar, slides in">Lower third style</button></div>`, !!(t().sub || t().accent));
+  }
+  function counterSection(it) {
+    const cn = () => (it.text || {}).counter || null, tset = (patch, label, merge) => upd(it.id, { text: patch }, label, merge);
+    const on = !!(cn() && cn().on !== false), mode = on && cn().mode === "keys" ? "keys" : "markers";
+    bind("cn.on", () => on, (v) => tset({ counter: v ? { on: true, mode: "markers", from: 0, step: 1, decimals: 0 } : null }, v ? "Counter on" : "Counter off"));
+    bind("cn.mode", () => mode, (v) => tset({ counter: v === "keys" ? { mode: "keys", keys: (cn() && cn().keys) || [{ t: 0, v: 0, ease: "linear" }, { t: r3(Math.max(0.1, it.dur - 0.5)), v: 100, ease: "linear" }] } : { mode: "markers" } }, "Counter mode"));
+    bind("cn.from", () => (cn() || {}).from == null ? 0 : +cn().from, (v) => tset({ counter: { from: +v || 0 } }, "Counter start"));
+    bind("cn.step", () => (cn() || {}).step == null ? 1 : +cn().step, (v) => tset({ counter: { step: +v || 0 } }, "Counter step"));
+    bind("cn.dec", () => String((cn() || {}).decimals || 0), (v) => tset({ counter: { decimals: +v } }, "Counter decimals"));
+    const keys = on && mode === "keys" ? (cn().keys || []) : [];
+    const setKeys = (ks, label) => tset({ counter: { keys: ks.slice().sort((a, b) => a.t - b.t) } }, label || "Counter keys");
+    const keyRows = keys.map((k, i) => {
+      bind("cn.k." + i + ".t", () => r3(k.t), (v) => setKeys(keys.map((q, j) => j === i ? Object.assign({}, q, { t: Math.max(0, Math.min(it.dur, +v || 0)) }) : q)));
+      bind("cn.k." + i + ".v", () => +k.v || 0, (v) => setKeys(keys.map((q, j) => j === i ? Object.assign({}, q, { v: +v || 0 }) : q)));
+      bind("cn.k." + i + ".e", () => k.ease || "linear", (v) => setKeys(keys.map((q, j) => j === i ? Object.assign({}, q, { ease: v }) : q)));
+      return `<div class="ed-ramp-row">${num("cn.k." + i + ".t", 0.05, 0, null, "s")}${num("cn.k." + i + ".v", 1, null, null)}${select("cn.k." + i + ".e", [["linear", "Count"], ["inout", "Soft"], ["hold", "Jump"]])}<button class="ed-mini" data-cnk-del="${i}" title="Remove this key" aria-label="Remove this key">✕</button></div>`;
+    }).join("");
+    return sec("counter", "Counter", row("Counter", toggle("cn.on", "Counter"), "A number in the text that counts up")
+      + (on ? row("Counts", segb("cn.mode", [["markers", "At markers", "Goes up by the step at each marker"], ["keys", "Between keys", "Runs from value to value over time"]]))
+        + (mode === "markers" ? row("Start / step", `${num("cn.from", 1, null, null)}${num("cn.step", 1, null, null)}`, "The first value and how much each marker adds")
+          : `<div class="ed-ramp-h"><span>At</span><span>Value</span><span>Then</span></div>` + keyRows + `<div class="ed-btnrow"><button class="ed-mini" data-act="cnk-add">+ Key at playhead</button></div>`)
+        + row("Decimals", select("cn.dec", [["0", "0"], ["1", "1"], ["2", "2"]]))
+        + `<div class="ed-hint">Write <b>{n}</b> in the text where the number goes (else it is added at the end), e.g. "Kills: {n}".</div>` : ""), on);
+  }
+
   function audioSection(it) {
     const au = it.audio || {};
     const rowFor = (k, label, tip) => {
@@ -1704,6 +1933,15 @@
     if (t.dataset.kfGo && it) { pv.seek(it.start + +t.dataset.kfGo); return; }
     if (t.dataset.kfDel && it) { const [p, kt] = t.dataset.kfDel.split("|"); E.apply({ op: "delete_keyframe", id: it.id, prop: p, t: +kt }, "Delete keyframe"); return; }
     if (t.dataset.rampDel != null && it) { const ramp = (it.ramp || []).filter((_, i) => i !== +t.dataset.rampDel); upd(it.id, { ramp: ramp.length ? ramp : null }, "Speed ramp"); return; }
+    if (t.dataset.fxAdd && it) {
+      const ty = t.dataset.fxAdd, d = FX_DEF[ty].dur;
+      const lt = Math.max(0, Math.min(Math.max(0, it.dur - Math.min(d, it.dur)), pv.now() - it.start));
+      upd(it.id, { fx: (it.fx || []).concat([Object.assign({ type: ty, t: r3(lt) }, FX_DEF[ty])]) }, FX_LABEL[ty]);
+      return;
+    }
+    if (t.dataset.fxDel != null && it) { setFx(it, +t.dataset.fxDel, null, "Remove effect"); return; }
+    if (t.dataset.fxGo != null && it) { const f = (it.fx || [])[+t.dataset.fxGo]; if (f) pv.seek(E.snapFrame(it.start + Math.max(0, +f.t || 0))); return; }
+    if (t.dataset.cnkDel != null && it) { const ks = ((it.text.counter || {}).keys || []).filter((_, i) => i !== +t.dataset.cnkDel); upd(it.id, { text: { counter: { keys: ks } } }, "Counter keys"); return; }
     switch (t.dataset.act) {
       case "del": if (ids.length) E.apply({ op: "delete_items", ids }); break;
       case "dup": if (ids.length) E.apply({ op: "duplicate_items", ids }, "Duplicate"); break;
@@ -1719,6 +1957,14 @@
       case "ramp-add": if (it) { const lt = Math.max(0, Math.min(it.dur, pv.now() - it.start)); const ramp = (it.ramp || []).concat([{ t: r3(lt), v: r3(E.speedAt(it, lt)), ease: "inout" }]); if (!it.ramp || !it.ramp.length) ramp.unshift({ t: 0, v: it.speed || 1, ease: "linear" }); upd(it.id, { ramp: ramp.sort((a, b) => a.t - b.t) }, "Speed ramp"); } break;
       case "ramp-slowmid": if (it) { const d = it.dur, s = it.speed || 1; upd(it.id, { ramp: [{ t: 0, v: s, ease: "linear" }, { t: r3(d * 0.35), v: s, ease: "linear" }, { t: r3(d * 0.45), v: 0.3, ease: "inout" }, { t: r3(d * 0.65), v: 0.3, ease: "linear" }, { t: r3(d * 0.75), v: s, ease: "inout" }], interp: it.interp && it.interp !== "none" ? it.interp : "blend" }, "Slow-mo moment"); } break;
       case "ramp-clear": if (it) upd(it.id, { ramp: null }, "Clear ramp"); break;
+      case "col-reset": if (it) upd(it.id, { color: null }, "Reset colour"); break;
+      case "freeze": if (it) freezeAt(it); break;
+      case "lt-style": if (it) upd(it.id, LOWER_THIRD_STYLE(it), "Lower third style"); break;
+      case "cnk-add": if (it) {
+        const lt = r3(Math.max(0, Math.min(it.dur, pv.now() - it.start))), cv = E.fx.counterValue(it.text, lt, it.start, E.P.markers);
+        const ks = ((it.text.counter || {}).keys || []).filter(k => Math.abs(k.t - lt) > 0.01).concat([{ t: lt, v: Math.round((cv || 0) * 1000) / 1000, ease: "linear" }]).sort((a, b) => a.t - b.t);
+        upd(it.id, { text: { counter: { keys: ks } } }, "Counter key");
+      } break;
       case "zoom-in": if (it) { const g = E.geom(it, 0, "main"); const c0 = g.crop, c1 = shrink(c0, 0.8); E.apply([{ op: "delete_keyframe", id: it.id, prop: "crop" }, { op: "set_keyframe", id: it.id, prop: "crop", t: 0, value: c0, ease: "linear" }, { op: "set_keyframe", id: it.id, prop: "crop", t: it.dur, value: c1, ease: "inout" }].slice(it.kf && it.kf.crop ? 0 : 1), "Zoom in"); } break;
       case "zoom-punch": if (it) { const lt = Math.max(0, Math.min(it.dur - 0.3, pv.now() - it.start)); const g = E.geom(it, lt, "main"); E.apply([{ op: "set_keyframe", id: it.id, prop: "crop", t: r3(lt), value: g.crop, ease: "linear" }, { op: "set_keyframe", id: it.id, prop: "crop", t: r3(Math.min(it.dur, lt + 0.25)), value: shrink(g.crop, 0.7), ease: "out" }], "Punch in"); } break;
       case "cap-add": if (it) E.apply({ op: "add_caption", track: it.__cap, start: r3(E.end(it)), dur: 2.5, text: "" }, "Add caption").then(r => E.whenCreated(r)).then(ids => { if (ids.length) { E.sel = new Set(ids); E.emitSel(); } }); break;

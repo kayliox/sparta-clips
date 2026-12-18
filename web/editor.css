@@ -229,6 +229,7 @@ body.ed-resizing-col .ed-root,body.ed-resizing-row .ed-root{user-select:none}
 .ed-insp-sub{font-size:var(--text-2xs);font-weight:500;color:var(--text-3)}
 .ed-kind{height:18px;box-sizing:border-box;display:inline-flex;align-items:center;font-size:.6rem;font-weight:800;line-height:1.25;text-transform:uppercase;letter-spacing:.04em;padding:0 6px;border-radius:5px;background:#3b6fe0;color:#fff;flex:none}
 .ed-kind.image{background:#7a54d6}.ed-kind.text{background:#d0832c}.ed-kind.audio{background:#1e9e7a}.ed-kind.caption{background:#a88f2c}
+.ed-kind.shape{background:#c2456b}.ed-kind.region{background:#4f6f86}
 .ed-note{font-size:var(--text-xs);color:var(--text-2);line-height:1.45;background:rgba(var(--cyan-rgb),.08);border:1px solid rgba(var(--cyan-rgb),.3);border-radius:var(--r-sm);padding:.45rem .55rem;margin-bottom:.55rem}
 .ed-sec{border-top:1px solid var(--line)}
 .ed-sec>summary{list-style:none;cursor:pointer;height:36px;box-sizing:border-box;font-size:var(--text-xs);font-weight:700;line-height:1.25;color:var(--text-2);text-transform:uppercase;letter-spacing:.05em;padding:0 .15rem;display:flex;align-items:center;gap:.5rem;white-space:nowrap}
@@ -287,6 +288,15 @@ body.ed-resizing-col .ed-root,body.ed-resizing-row .ed-root{user-select:none}
 .ed-ramp-h,.ed-ramp-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.25fr) 26px;gap:4px;align-items:center}
 .ed-ramp-h{font-size:.62rem;color:var(--text-3);line-height:1.25}
 .ed-ramp-row .ed-mini{width:26px;padding:0}
+/* a number beside a select (animation length + curve): both keep a share of the row */
+.ed-ctl>.ed-num:has(~.ed-sel){flex:1 1 0;min-width:52px}
+.ed-ctl>.ed-num~.ed-sel{flex:1.4 1 0;width:auto;min-width:0}
+/* effects pack: camera effect cards */
+.ed-fx-list{display:flex;flex-direction:column;gap:5px}
+.ed-fx-item{display:flex;flex-direction:column;gap:.3rem;padding:.4rem .5rem .5rem;border-radius:var(--r-sm);background:var(--surface-2);border-left:3px solid #ff7aa8}
+.ed-fx-h{display:flex;align-items:center;gap:.4rem;min-height:26px}
+.ed-fx-n{flex:1;min-width:0;font-size:var(--text-xs);font-weight:650;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ed-fx-h .ed-mini{flex:none;padding:0 .55rem}
 .ed-au{display:grid;grid-template-columns:auto 42px minmax(0,1fr);align-items:center;column-gap:.5rem;min-height:var(--ed-h)}
 .ed-au.off{opacity:.55}
 .ed-au-l{font-size:var(--text-xs);font-weight:650;line-height:1.25}

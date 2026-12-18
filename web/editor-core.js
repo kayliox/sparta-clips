@@ -71,7 +71,9 @@
   E.tracks = () => (E.P && E.P.tracks) || [];
   E.isCaption = (it) => !!(it && it.__cap);
   E.kind = (it) => it.__cap ? "caption" : (it.type || "video");
-  E.isVisual = (it) => { const k = E.kind(it); return k === "video" || k === "image" || k === "text"; };
+  E.isVisual = (it) => { const k = E.kind(it); return k === "video" || k === "image" || k === "text" || k === "shape" || k === "region"; };
+  /** A freeze frame: a clip item that stands still on its in-point (no sound). */
+  E.isHold = (it) => !!(it && it.hold === true && E.kind(it) === "video");
   E.end = (it) => (+it.start || 0) + (+it.dur || 0);
   E.duration = () => { let e = 0; if (!E.P) return 0; for (const it of _items.values()) e = Math.max(e, E.end(it)); return e; };
   E.fps = () => (E.P && +E.P.canvas.fps) || 60;
@@ -116,7 +118,7 @@
   // source seconds consumed from the item start to local time t (cached integral for ramps)
   const _rampCache = new WeakMap();
   E.srcOffset = (it, t) => {
-    if (t <= 0) return 0;
+    if (t <= 0 || E.isHold(it)) return 0;
     if (!(it.ramp && it.ramp.length)) return t * E.speedAt(it, 0);
     let c = _rampCache.get(it);
     const step = 1 / 240;
@@ -179,7 +181,7 @@
   /** Max timeline length from the current in-point (source bound). */
   E.maxDur = (it) => {
     const k = E.kind(it);
-    if ((k !== "video" && k !== "audio") || !(+it.srcDur > 0)) return Infinity;
+    if ((k !== "video" && k !== "audio") || E.isHold(it) || !(+it.srcDur > 0)) return Infinity;
     const left = it.srcDur - (+it.in || 0);
     if (!(it.ramp && it.ramp.length)) return left / E.speedAt(it, 0);
     let t = 0, used = 0; const h = 1 / 120;
@@ -188,17 +190,218 @@
   };
   /** The item A that B's transition crosses from (same track, ends inside B's transition). */
   E.transFrom = (b) => {
-    if (!b.trans || !(b.trans.dur > 0)) return null;
+    if (!b.trans || !(b.trans.dur > 0) || E.kind(b) === "region") return null;
     let best = null, bestD = Infinity;
     const target = b.start + b.trans.dur;
     for (const o of E.items()) {
-      if (o === b || o.track !== b.track || !E.isVisual(o)) continue;
+      if (o === b || o.track !== b.track || !E.isVisual(o) || E.kind(o) === "region") continue;
       if (o.start >= b.start || E.end(o) <= b.start || E.end(o) > target + 2 / E.fps()) continue;
       const d = Math.abs(E.end(o) - target);
       if (d < bestD) { best = o; bestD = d; }
     }
     return best;
   };
+
+  // ── effects pack (mirror of Services/Editor/EditorEffects.cs, line for line) ──
+  const FX = E.fx = {};
+  const c01 = (v) => Math.max(0, Math.min(1, v));
+  const num = (v, d) => { const n = +v; return v == null || v === "" || !isFinite(n) ? d : n; };
+  FX.ease = (e, u) => {
+    u = c01(u);
+    switch (String(e || "").toLowerCase()) {
+      case "in": return u * u * u;
+      case "out": { const v = 1 - u; return 1 - v * v * v; }
+      case "inout": if (u < 0.5) return 4 * u * u * u; { const v = -2 * u + 2; return 1 - v * v * v / 2; }
+      default: return u;
+    }
+  };
+  FX.backOut = (u) => { const x = u - 1; return 1 + 2.70158 * x * x * x + 1.70158 * x * x; };
+  FX.bounceOut = (u) => {
+    u = c01(u); const n1 = 7.5625, d1 = 2.75;
+    if (u < 1 / d1) return n1 * u * u;
+    if (u < 2 / d1) { u -= 1.5 / d1; return n1 * u * u + 0.75; }
+    if (u < 2.5 / d1) { u -= 2.25 / d1; return n1 * u * u + 0.9375; }
+    u -= 2.625 / d1; return n1 * u * u + 0.984375;
+  };
+  FX.ANIMS = ["fade", "pop", "scale", "slideleft", "slideright", "slideup", "slidedown", "typewriter", "bounce"];
+  const atype = (a) => { const t = String((a && a.type) || "").toLowerCase(); return FX.ANIMS.includes(t) ? t : ""; };
+  FX.animDurs = (anim, d) => {
+    let din = anim && anim.in && atype(anim.in) ? Math.max(0.05, num(anim.in.dur, 0.5)) : 0;
+    let dout = anim && anim.out && atype(anim.out) ? Math.max(0.05, num(anim.out.dur, 0.5)) : 0;
+    if (din + dout > d && din + dout > 0) { const k = d / (din + dout); din *= k; dout *= k; }
+    return { din, dout };
+  };
+  function applyAnim(st, a, u) {
+    u = c01(u);
+    const e = FX.ease(a.ease || "out", u);
+    switch (atype(a)) {
+      case "fade": st.alpha *= e; break;
+      case "scale": st.s *= Math.max(0.001, e); st.alpha *= Math.min(1, e * 4); break;
+      case "pop": st.s *= Math.max(0.001, 0.5 + 0.5 * FX.backOut(e)); st.alpha *= Math.min(1, e * 3); break;
+      case "slideleft": st.dx += (1 - e) * 0.3; st.alpha *= e; break;
+      case "slideright": st.dx -= (1 - e) * 0.3; st.alpha *= e; break;
+      case "slideup": st.dy += (1 - e) * 0.3; st.alpha *= e; break;
+      case "slidedown": st.dy -= (1 - e) * 0.3; st.alpha *= e; break;
+      case "bounce": st.dy -= (1 - FX.bounceOut(u)) * 0.4; st.alpha *= Math.min(1, u * 5); break;
+      case "typewriter": st.reveal = Math.min(st.reveal, e); break;
+    }
+  }
+  /** Animation state at item-local lt of an item lasting d: {s, dx, dy, alpha, reveal}. */
+  FX.anim = (anim, lt, d) => {
+    const st = { s: 1, dx: 0, dy: 0, alpha: 1, reveal: 1 };
+    if (!anim) return st;
+    const { din, dout } = FX.animDurs(anim, d);
+    if (din > 0 && lt < din) applyAnim(st, anim.in, lt / din);
+    if (dout > 0 && lt > d - dout) applyAnim(st, anim.out, (d - lt) / dout);
+    return st;
+  };
+  FX.animMoves = (anim) => !!anim && [anim.in, anim.out].some(a => a && atype(a) && atype(a) !== "typewriter");
+  FX.hasTypewriter = (anim) => !!anim && [anim.in, anim.out].some(a => a && atype(a) === "typewriter");
+  FX.animBox = (b, s) => { const cx = b.x + b.w / 2, cy = b.y + b.h / 2, w = b.w * s.s, h = b.h * s.s; return { x: cx - w / 2 + s.dx, y: cy - h / 2 + s.dy, w, h }; };
+
+  const N1 = (x) => 0.5 * Math.sin(2 * Math.PI * 1.00 * x + 1.3) + 0.3 * Math.sin(2 * Math.PI * 2.31 * x + 0.7) + 0.2 * Math.sin(2 * Math.PI * 4.13 * x + 2.1);
+  const N2 = (x) => 0.5 * Math.sin(2 * Math.PI * 1.13 * x + 0.4) + 0.3 * Math.sin(2 * Math.PI * 2.07 * x + 2.6) + 0.2 * Math.sin(2 * Math.PI * 3.89 * x + 1.1);
+  FX.FX_TYPES = ["shake", "punch", "flash"];
+  /** Crop after shake / zoom punch at item-local lt. */
+  FX.cameraCrop = (fx, lt, c) => {
+    if (!fx || !fx.length) return c;
+    let z = 1, ox = 0, oy = 0;
+    for (const f of fx) {
+      const type = String(f.type || "").toLowerCase();
+      const t0 = num(f.t, 0), dur = Math.max(0.05, num(f.dur, type === "punch" ? 0.6 : 1)), u = (lt - t0) / dur;
+      if (u < 0 || u > 1) continue;
+      if (type === "punch") { const k = u < 0.2 ? FX.ease("out", u / 0.2) : 1 - FX.ease("inout", (u - 0.2) / 0.8); z *= 1 + Math.max(0, Math.min(1, num(f.amount, 0.15))) * k; }
+      else if (type === "shake") {
+        const env = Math.min(1, Math.min(u * 6, (1 - u) * 6));
+        const a = 0.04 * Math.max(0, Math.min(1, num(f.amount, 0.5))) * env;
+        const sx = (lt - t0) * Math.max(0.5, Math.min(30, num(f.speed, 8)));
+        z *= 1 + 2.2 * a; ox += N1(sx) * a; oy += N2(sx) * a;
+      }
+    }
+    if (Math.abs(z - 1) < 1e-12 && ox === 0 && oy === 0) return c;
+    const w = c.w / z, h = c.h / z;
+    return { x: c.x + (c.w - w) / 2 + ox * c.w, y: c.y + (c.h - h) / 2 + oy * c.h, w, h };
+  };
+  FX.cameraMoves = (fx) => !!fx && fx.some(f => ["shake", "punch"].includes(String(f.type || "").toLowerCase()));
+  /** {a, color}: the flash white-out at lt. */
+  FX.flash = (fx, lt) => {
+    let a = 0, color = "#ffffff";
+    for (const f of fx || []) {
+      if (String(f.type || "").toLowerCase() !== "flash") continue;
+      const t0 = num(f.t, 0), dur = Math.max(0.05, num(f.dur, 0.35)), u = (lt - t0) / dur;
+      if (u < 0 || u > 1) continue;
+      let v = u < 0.12 ? u / 0.12 : Math.pow(1 - (u - 0.12) / 0.88, 2);
+      v *= Math.max(0, Math.min(1, num(f.amount, 1)));
+      if (v > a) { a = v; color = f.color || "#ffffff"; }
+    }
+    return { a, color };
+  };
+
+  FX.LOOKS = { vivid: [0.02, 1.12, 1.4, 0.05, 0], cinematic: [-0.03, 1.18, 0.82, 0.18, 0.35], warm: [0.02, 1.04, 1.08, 0.55, 0.1], cold: [0, 1.06, 0.92, -0.55, 0.1], bw: [0, 1.12, 0, 0, 0.2] };
+  /** Colour params of an item ({b, c, s, w, v}) or null when it changes nothing. */
+  FX.color = (o) => {
+    if (!o || typeof o !== "object") return null;
+    const p = { b: Math.max(-1, Math.min(1, num(o.brightness, 0))), c: Math.max(0, Math.min(2, num(o.contrast, 1))), s: Math.max(0, Math.min(2, num(o.saturation, 1))), w: Math.max(-1, Math.min(1, num(o.warmth, 0))), v: Math.max(0, Math.min(1, num(o.vignette, 0))) };
+    if (Math.abs(p.b) < 1e-6 && Math.abs(p.c - 1) < 1e-6 && Math.abs(p.s - 1) < 1e-6 && Math.abs(p.w) < 1e-6 && p.v < 1e-6) return null;
+    return p;
+  };
+  FX.channel = (p, ch) => { const gain = ch === 0 ? 1 + 0.18 * p.w : ch === 2 ? 1 - 0.18 * p.w : 1; return { slope: p.c * gain, icept: (0.5 - 0.5 * p.c + 0.35 * p.b) * gain }; };
+  FX.satMatrix = (s) => { const lr = 0.2126, lg = 0.7152, lb = 0.0722; return [lr + (1 - lr) * s, lg * (1 - s), lb * (1 - s), lr * (1 - s), lg + (1 - lg) * s, lb * (1 - s), lr * (1 - s), lg * (1 - s), lb + (1 - lb) * s]; };
+  FX.smoothStep = (e0, e1, x) => { const t = c01((x - e0) / (e1 - e0)); return t * t * (3 - 2 * t); };
+  FX.vignetteAt = (v, d) => 1 - 0.9 * v * FX.smoothStep(0.3, 1.0, d);
+
+  /** The counter value at lt (null = no counter). */
+  FX.counterValue = (text, lt, itemStart, markers) => {
+    const cn = text && text.counter; if (!cn || cn.on === false) return null;
+    if (String(cn.mode || "markers").toLowerCase() === "keys" && cn.keys && cn.keys.length) {
+      const keys = cn.keys.map(k => ({ t: num(k.t, 0), v: num(k.v, 0), e: String(k.ease || "linear").toLowerCase() })).map((k, i) => [k, i]).sort((a, b) => (a[0].t - b[0].t) || (a[1] - b[1])).map(x => x[0]);
+      if (lt <= keys[0].t) return keys[0].v;
+      for (let i = 0; i + 1 < keys.length; i++) {
+        const a = keys[i], b = keys[i + 1];
+        if (lt >= b.t) continue;
+        if (a.e === "hold" || b.t - a.t <= 1e-9) return a.v;
+        return a.v + (b.v - a.v) * FX.ease(a.e, (lt - a.t) / (b.t - a.t));
+      }
+      return keys[keys.length - 1].v;
+    }
+    const from = num(cn.from, 0), step = num(cn.step, 1);
+    let n = 0;
+    for (const m of markers || []) { const mt = +m.t; if (isFinite(mt) && mt >= itemStart - 1e-6 && mt <= itemStart + lt + 1e-6) n++; }
+    return from + step * n;
+  };
+  FX.formatNumber = (v, d) => { d = Math.max(0, Math.min(3, d | 0)); const p = Math.pow(10, d); return (Math.floor(v * p + 0.5) / p).toFixed(d); };
+  FX.textValue = (text, lt, itemStart, markers) => {
+    const value = text && text.value != null ? String(text.value) : "";
+    const cv = FX.counterValue(text, lt, itemStart, markers);
+    if (cv == null) return value;
+    const s = FX.formatNumber(cv, num(text.counter.decimals, 0));
+    return value.includes("{n}") ? value.split("{n}").join(s) : (value.length ? value + " " + s : s);
+  };
+  FX.revealCount = (shown, reveal) => { const total = [...shown].filter(ch => ch !== "\n" && ch !== "\r").length; return reveal >= 1 ? total : Math.max(0, Math.min(total, Math.floor(total * reveal + 1e-6))); };
+  /** The text style an item shows at lt (counter value, typewriter reveal); null fields left out so cache keys match C#. */
+  FX.textAt = (it, lt) => {
+    const t = it.text || {};
+    const value = FX.textValue(t, lt, +it.start || 0, (E.P && E.P.markers) || []);
+    const st = FX.anim(it.anim, lt, +it.dur || 0);
+    const out = Object.assign({}, t, { value });
+    delete out.counter;
+    if (st.reveal < 1) out.reveal = FX.revealCount(value, st.reveal);
+    return out;
+  };
+
+  FX.SHAPES = ["rect", "ellipse", "line", "arrow"];
+  FX.drawProgress = (shape, lt) => { const dr = shape && shape.draw; if (!dr || dr.on !== true) return 1; return FX.ease("inout", lt / Math.max(0.05, num(dr.dur, 0.6))); };
+  FX.quantProgress = (p) => p >= 1 ? 1 : Math.floor(p * 60) / 60;
+  const dist = (a, b) => Math.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
+  FX.cut = (pts, p) => {
+    if (p >= 1 || pts.length < 2) return pts;
+    if (p <= 0) return [pts[0]];
+    let total = 0; for (let i = 1; i < pts.length; i++) total += dist(pts[i - 1], pts[i]);
+    const want = total * p; let acc = 0; const r = [pts[0]];
+    for (let i = 1; i < pts.length; i++) {
+      const d = dist(pts[i - 1], pts[i]);
+      if (acc + d >= want) { const f = d > 0 ? (want - acc) / d : 0; r.push([pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * f, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * f]); return r; }
+      acc += d; r.push(pts[i]);
+    }
+    return r;
+  };
+  /** {path, closed, head, width}: the shape in the box's pixels, cut to the draw-on progress p. */
+  FX.shape = (shape, bw, bh, unit, p) => {
+    const kind = String(shape.kind || "rect").toLowerCase(), stroke = shape.stroke;
+    const strokeOn = !stroke || stroke.on !== false;
+    const width = strokeOn ? Math.max(0.5, num(stroke && stroke.width, 0.008) * unit) : 0;
+    const g = { width, closed: false, head: null, path: [] };
+    const ins = width / 2 + 1, pts = [];
+    if (kind === "ellipse") {
+      const cx = bw / 2, cy = bh / 2, rx = Math.max(1, bw / 2 - ins), ry = Math.max(1, bh / 2 - ins);
+      for (let i = 0; i <= 96; i++) { const a = -Math.PI / 2 + 2 * Math.PI * i / 96; pts.push([cx + rx * Math.cos(a), cy + ry * Math.sin(a)]); }
+      g.closed = true;
+    } else if (kind === "line" || kind === "arrow") {
+      const ln = shape.line || {};
+      pts.push([num(ln.x1, 0.05) * bw, num(ln.y1, 0.5) * bh]); pts.push([num(ln.x2, 0.95) * bw, num(ln.y2, 0.5) * bh]);
+    } else {
+      const x0 = ins, y0 = ins, x1 = bw - ins, y1 = bh - ins;
+      const r = Math.max(0, Math.min(0.5, num(shape.radius, 0))) * Math.min(x1 - x0, y1 - y0);
+      const arc = (cx, cy, a0) => { for (let i = 0; i <= 8; i++) { const a = a0 + Math.PI / 2 * i / 8; pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); } };
+      if (r < 0.5) pts.push([x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]);
+      else { arc(x0 + r, y0 + r, Math.PI); arc(x1 - r, y0 + r, -Math.PI / 2); arc(x1 - r, y1 - r, 0); arc(x0 + r, y1 - r, Math.PI / 2); pts.push(pts[0]); }
+      g.closed = true;
+    }
+    g.path = FX.cut(pts, p);
+    if (kind === "arrow" && pts.length === 2) {
+      const hs = Math.max(0, Math.min(1, (p - 0.85) / 0.15));
+      if (hs > 0) {
+        const [ax, ay] = pts[0], [bx, by] = pts[1];
+        const len = Math.max(1e-6, Math.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay)));
+        const ux = (bx - ax) / len, uy = (by - ay) / len;
+        const hl = Math.max(3 * width, num(shape.head, 0.035) * unit) * hs, ang = 28 * Math.PI / 180, c = Math.cos(ang), s = Math.sin(ang);
+        g.head = [[bx - hl * (ux * c - uy * s), by - hl * (uy * c + ux * s)], [bx, by], [bx - hl * (ux * c + uy * s), by - hl * (uy * c - ux * s)]];
+      }
+    }
+    return g;
+  };
+  FX.rnd = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return 2 * (v - Math.floor(v)) - 1; };
+  FX.GLITCH_SLICES = 14; FX.GLITCH_STEPS = 12;
 
   // ── track order ──
   // Video track z-order = array order (first = bottom). The timeline shows captions on top, then video tracks top

@@ -350,7 +350,7 @@
     let t = (d.edge === "start" ? o.start : o.start + o.dur) + (x - d.sx) / tl.pps;
     const s = snapTo([t], d.pts, e.altKey); if (s) { t = s.t; tl.snapLine = t; }
     t = E.snapFrame(t);
-    const k = E.kind(it), hasSrc = k === "video" || k === "audio";
+    const k = E.kind(it), hasSrc = (k === "video" && !E.isHold(it)) || k === "audio";
     if (d.edge === "start") {
       t = Math.max(0, Math.min(t, o.start + o.dur - 0.05));
       let delta = t - o.start;
@@ -469,6 +469,7 @@
     if (h.kind === "item" || h.kind === "trim") {
       const k = E.kind(h.it);
       if (k === "text" || k === "caption") E.focusSection && E.focusSection(k === "text" ? "text" : "caption", true);
+      else if (k === "shape" || k === "region") E.focusSection && E.focusSection(k, false);
       else if (h.kind === "item") { E.pv.seek(E.snapFrame(xToT(x))); }
     }
   }
@@ -512,15 +513,17 @@
       const ids = [...E.sel];
       if (t > h.it.start && t < E.end(h.it)) items.push(["Split here  (S)", () => E.apply({ op: "split_item", id: h.it.id, t }, "Split")]);
       items.push(["Duplicate  (Ctrl+D)", () => E.apply({ op: "duplicate_items", ids }, "Duplicate")]);
+      if (E.kind(h.it) === "video" && !E.isHold(h.it) && t >= h.it.start && t < E.end(h.it))
+        items.push(["Freeze frame here (2 s)", () => E.apply({ op: "freeze_frame", id: h.it.id, t, hold: 2 }, "Freeze frame")]);
       if (E.kind(h.it) === "video") {
         items.push(["Phone layout from two crops", () => E.apply({ op: "phone_layout", id: h.it.id }, "Phone layout")]);
         items.push(["Generate captions", () => E.generateCaptions && E.generateCaptions(h.it)]);
       }
-      if (E.isVisual(h.it)) {
+      if (E.isVisual(h.it) && E.kind(h.it) !== "region") {
         items.push(["Fade transition from previous", () => E.apply({ op: "set_transition", id: h.it.id, type: "fade", dur: 0.5 }, "Transition")]);
         if (h.it.trans) items.push(["Remove transition", () => E.apply({ op: "set_transition", id: h.it.id, type: "none" })]);
-        items.push(["Add keyframe here  (Shift+K)", () => E.addKeyframeAt && E.addKeyframeAt(h.it, t)]);
       }
+      if (E.isVisual(h.it)) items.push(["Add keyframe here  (Shift+K)", () => E.addKeyframeAt && E.addKeyframeAt(h.it, t)]);
       items.push(["Delete  (Del)", () => E.apply({ op: "delete_items", ids })]);
       if (E.rippleDelete) items.push(["Ripple delete  (Shift+Del)", () => E.rippleDelete()]);
     } else {
@@ -626,6 +629,7 @@
   const COL = {
     bg: "#0d0f14", row: "#12151c", rowAlt: "#141820", ruler: "#10131a", tick: "#3a4150", text: "#9aa3b5", textHi: "#e8ecf4",
     video: "#3b6fe0", image: "#7a54d6", text_: "#d0832c", audio: "#1e9e7a", caption: "#c2a43a", sel: "#ffffff", play: "#ff4d5e",
+    shape: "#c2456b", region: "#4f6f86", hold: "#2f5bb8", fx: "#ff7aa8",
     snap: "#ffd23f", marker: "#ffb030", trans: "rgba(255,255,255,.85)", kf: "#ffd23f",
   };
   const thumbs = new Map();
@@ -725,8 +729,10 @@
   }
   function itemColor(it) {
     const k = E.kind(it);
-    return k === "video" ? COL.video : k === "image" ? COL.image : k === "text" ? COL.text_ : k === "audio" ? COL.audio : COL.caption;
+    if (k === "video" && E.isHold(it)) return COL.hold;
+    return k === "video" ? COL.video : k === "image" ? COL.image : k === "text" ? COL.text_ : k === "audio" ? COL.audio : k === "shape" ? COL.shape : k === "region" ? COL.region : COL.caption;
   }
+  const SHAPE_NAME = { rect: "Box", ellipse: "Circle", line: "Line", arrow: "Arrow" };
   function drawItem(c, it, r, top) {
     let x1 = tToX(it.start), x2 = tToX(E.end(it));
     const y = top + 2, h = r.h - 4, w = Math.max(2, x2 - x1);
@@ -758,7 +764,11 @@
     c.fillStyle = "rgba(0,0,0,.35)"; c.fillRect(x1, y, w, 14);
     c.fillStyle = "#fff"; c.font = "600 10.5px 'Segoe UI', sans-serif"; c.textBaseline = "middle";
     const lx = Math.max(x1 + 5, 4);
-    let label = k === "caption" ? (it.text || "…") : k === "text" ? "T  " + ((it.text && it.text.value) || "").split("\n")[0] : (it.name || (it.clip ? SC.clipTitle(it.clip) : fileName(it.src)));
+    let label = k === "caption" ? (it.text || "…") : k === "text" ? "T  " + ((it.text && it.text.value) || "").split("\n")[0]
+      : k === "shape" ? "◆  " + (SHAPE_NAME[(it.shape && it.shape.kind) || "rect"] || "Shape")
+      : k === "region" ? "▦  " + ((it.region && it.region.mode) === "pixelate" ? "Pixelate" : "Blur")
+      : (it.name || (it.clip ? SC.clipTitle(it.clip) : fileName(it.src)));
+    if (E.isHold(it)) label = "❚❚ Freeze  " + label;
     const sp = it.ramp && it.ramp.length ? "ramp" : (it.speed && Math.abs(it.speed - 1) > 1e-3 ? (it.speed + "×") : "");
     if (sp) label = "⏱ " + sp + "  " + label;
     if (it.variants && (it.variants.phone || (it.variants.main && it.variants.main.hidden))) label = "Phone · " + label;
@@ -772,6 +782,15 @@
         c.fillStyle = prop === "opacity" ? "#9be7ff" : prop === "crop" ? "#ffd23f" : "#ff9d5c";
         c.beginPath(); c.moveTo(kx, ky - 4); c.lineTo(kx + 4, ky); c.lineTo(kx, ky + 4); c.lineTo(kx - 4, ky); c.closePath(); c.fill();
         if (on) { c.strokeStyle = "#fff"; c.stroke(); }
+      }
+    }
+    // camera effects (shake / punch / flash) as small bars over their time
+    if (it.fx && it.fx.length) {
+      for (const f of it.fx) {
+        const ty = String(f.type || ""), d = Math.max(0.05, +f.dur || (ty === "punch" ? 0.6 : ty === "flash" ? 0.35 : 1));
+        const fx0 = tToX(it.start + Math.max(0, +f.t || 0)), fx1 = tToX(it.start + Math.min(it.dur, (+f.t || 0) + d));
+        if (fx1 <= fx0) continue;
+        c.fillStyle = COL.fx; c.globalAlpha = 0.85; c.fillRect(fx0, y + 15, Math.max(2, fx1 - fx0), 3); c.globalAlpha = 1;
       }
     }
     // ramp curve

@@ -147,48 +147,81 @@
   E.drawTextBox = function (ctx, t, x, y, w, h, unit, hi, hiColor) {
     t = t || {};
     const size = Math.max(2, (+t.size || 0.075) * unit);
-    const font = (t.italic ? "italic " : "") + (t.bold ? "700 " : "400 ") + size.toFixed(2) + "px " + JSON.stringify(t.font || "Segoe UI") + ", 'Segoe UI', sans-serif";
+    const fam = JSON.stringify(t.font || "Segoe UI") + ", 'Segoe UI', sans-serif";
+    const font = (t.italic ? "italic " : "") + (t.bold ? "700 " : "400 ") + size.toFixed(2) + "px " + fam;
+    // lower-third template: a second, smaller line block (sub) and an accent bar on the left
+    const sub = t.sub != null ? String(t.sub) : "", accent = t.accent ? String(t.accent) : "";
+    const subSize = Math.max(2, (t.subSize != null ? +t.subSize : (+t.size || 0.075) * 0.55) * unit);
+    const subFont = (t.italic ? "italic " : "") + "400 " + subSize.toFixed(2) + "px " + fam;
     ctx.save();
     ctx.font = font; ctx.textBaseline = "middle";
-    const lineH = size * (+t.lineHeight || 1.15);
+    const lineH = size * (+t.lineHeight || 1.15), subLineH = subSize * (+t.lineHeight || 1.15);
     const bg = t.bg || {}, bgOn = !!bg.on;
     const pad = bgOn ? (+bg.pad || 0.3) * size : 0;
-    const maxW = Math.max(10, w - pad * 2);
-    const lines = []; let wi = 0;
-    for (const para of String(t.value == null ? "" : t.value).replace(/\r/g, "").split("\n")) {
-      let cur = [], curS = "";
-      for (const word of para.split(" ")) {
-        const tryS = cur.length ? curS + " " + word : word;
-        if (cur.length && ctx.measureText(tryS).width > maxW) { lines.push({ s: curS, words: cur }); cur = [{ w: word, i: wi }]; curS = word; }
-        else { cur.push({ w: word, i: wi }); curS = tryS; }
-        wi++;
-      }
-      lines.push({ s: curS, words: cur });
-    }
-    const totalH = lines.length * lineH;
+    const barW = accent ? Math.max(2, size * 0.14) : 0, inset = accent ? barW + size * 0.45 : 0;
+    const maxW = Math.max(10, w - pad * 2 - inset);
+    let wi = 0;
+    const wrap = (text) => {
+      const out = [];
+      String(text).replace(/\r/g, "").split("\n").forEach((para, pi) => {
+        let cur = [], curS = "";
+        for (const word of para.split(" ")) {
+          const tryS = cur.length ? curS + " " + word : word;
+          if (cur.length && ctx.measureText(tryS).width > maxW) { out.push({ s: curS, words: cur, wrap: true }); cur = [{ w: word, i: wi }]; curS = word; }
+          else { cur.push({ w: word, i: wi }); curS = tryS; }
+          wi++;
+        }
+        out.push({ s: curS, words: cur, wrap: false });
+      });
+      return out;
+    };
+    const lines = wrap(t.value == null ? "" : t.value);
+    const widths = lines.map(l => ctx.measureText(l.s).width);
+    let subLines = [], subWidths = [];
+    if (sub) { ctx.font = subFont; subLines = wrap(sub); subWidths = subLines.map(l => ctx.measureText(l.s).width); ctx.font = font; }
+    const totalH = lines.length * lineH + subLines.length * subLineH;
     const align = t.align || "center", valign = t.valign || "middle";
     const top = valign === "top" ? y + pad : valign === "bottom" ? y + h - pad - totalH : y + (h - totalH) / 2;
-    const widths = lines.map(l => ctx.measureText(l.s).width);
-    const maxLine = widths.length ? Math.max(...widths) : 0;
-    const X = (lw) => align === "left" ? x + pad : align === "right" ? x + w - pad - lw : x + (w - lw) / 2;
+    const all = widths.concat(subWidths), maxLine = all.length ? Math.max(...all) : 0;
+    const blockW = maxLine + inset;
+    const bx0 = align === "left" ? x + pad : align === "right" ? x + w - pad - blockW : x + (w - blockW) / 2;
+    const X = (lw) => bx0 + inset + (align === "left" ? 0 : align === "right" ? maxLine - lw : (maxLine - lw) / 2);
     if (bgOn && maxLine > 0) {
       ctx.fillStyle = rgba(bg.color || "#000000", bg.opacity == null ? 0.55 : +bg.opacity);
       const r = Math.min((+bg.radius || 0.25) * size, (totalH + pad * 1.2) / 2);
-      roundRect(ctx, X(maxLine) - pad, top - pad * 0.6, maxLine + pad * 2, totalH + pad * 1.2, r); ctx.fill();
+      roundRect(ctx, bx0 - pad, top - pad * 0.6, blockW + pad * 2, totalH + pad * 1.2, r); ctx.fill();
     }
+    if (accent && totalH > 0) { ctx.fillStyle = accent; ctx.fillRect(bx0, top, barW, totalH); }
+    // typewriter: the first "reveal" characters of the text (line breaks do not count, the space a wrap ate does)
+    const shown = lines.map(l => [...l.s].length);
+    if (t.reveal != null) {
+      let left = Math.max(0, +t.reveal || 0);
+      lines.forEach((l, i) => { const n = shown[i]; shown[i] = Math.min(n, left); left = Math.max(0, left - n - (l.wrap ? 1 : 0)); });
+    }
+    const cutS = (l, i) => shown[i] >= [...l.s].length ? l.s : [...l.s].slice(0, shown[i]).join("");
     const ol = t.outline || {}, sh = t.shadow || {};
-    const drawLines = (mode) => {
+    const drawLines = (mode, final) => {
       lines.forEach((l, i) => {
-        if (!l.s) return;
+        const s = cutS(l, i);
+        if (!s) return;
         const ly = top + i * lineH + lineH / 2;
-        if (hi == null || mode === "stroke") { mode === "stroke" ? ctx.strokeText(l.s, X(widths[i]), ly) : ctx.fillText(l.s, X(widths[i]), ly); return; }
+        if (hi == null || mode === "stroke") { mode === "stroke" ? ctx.strokeText(s, X(widths[i]), ly) : ctx.fillText(s, X(widths[i]), ly); return; }
         let cx = X(widths[i]);
         l.words.forEach((wd, k) => {
-          const s = (k ? " " : "") + wd.w;
+          const ws = (k ? " " : "") + wd.w;
           ctx.fillStyle = wd.i === hi ? (hiColor || "#ffd23f") : (t.color || "#ffffff");
-          ctx.fillText(s, cx, ly); cx += ctx.measureText(s).width;
+          ctx.fillText(ws, cx, ly); cx += ctx.measureText(ws).width;
         });
       });
+      if (!subLines.length) return;
+      ctx.save(); ctx.font = subFont;
+      if (final) ctx.fillStyle = t.subColor || "#d9d9de";
+      subLines.forEach((l, j) => {
+        if (!l.s) return;
+        const ly = top + lines.length * lineH + j * subLineH + subLineH / 2;
+        mode === "stroke" ? ctx.strokeText(l.s, X(subWidths[j]), ly) : ctx.fillText(l.s, X(subWidths[j]), ly);
+      });
+      ctx.restore();
     };
     ctx.textAlign = "left";
     if (sh.on) {
@@ -196,12 +229,33 @@
       ctx.shadowColor = rgba(sh.color || "#000000", sh.opacity == null ? 0.6 : +sh.opacity);
       ctx.shadowBlur = (+sh.blur || 0.25) * size; ctx.shadowOffsetX = (+sh.x || 0.03) * size; ctx.shadowOffsetY = (+sh.y || 0.05) * size;
       ctx.fillStyle = rgba(sh.color || "#000000", sh.opacity == null ? 0.6 : +sh.opacity);
-      drawLines("fill");
+      drawLines("fill", false);
       ctx.restore();
     }
-    if (ol.on) { ctx.lineJoin = "round"; ctx.miterLimit = 2; ctx.strokeStyle = ol.color || "#000000"; ctx.lineWidth = (+ol.width || 0.1) * size * 2; drawLines("stroke"); }
+    if (ol.on) { ctx.lineJoin = "round"; ctx.miterLimit = 2; ctx.strokeStyle = ol.color || "#000000"; ctx.lineWidth = (+ol.width || 0.1) * size * 2; drawLines("stroke", false); }
     ctx.fillStyle = t.color || "#ffffff";
-    drawLines("fill");
+    drawLines("fill", true);
+    ctx.restore();
+  };
+  /** A shape into ctx at (x, y), box bw x bh: fill (fading in with the drawing), stroke, arrow head (mirror of
+   *  EditorEngineProject.DrawShape). s = the shape with its draw-on progress "p". */
+  E.drawShape = function (ctx, s, x, y, bw, bh, unit) {
+    const p = s.p == null ? 1 : +s.p;
+    const g = E.fx.shape(s, bw, bh, unit, p);
+    ctx.save(); ctx.translate(x, y);
+    const fill = s.fill;
+    if (g.closed && fill && fill.on === true && p > 0) {
+      const full = E.fx.shape(s, bw, bh, unit, 1);
+      ctx.beginPath(); full.path.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.closePath();
+      ctx.fillStyle = rgba(fill.color || "#ffffff", (fill.opacity == null ? 0.35 : +fill.opacity) * Math.min(1, p)); ctx.fill();
+    }
+    if (g.width > 0 && g.path.length >= 2) {
+      ctx.strokeStyle = (s.stroke && s.stroke.color) || "#ffffff"; ctx.lineWidth = g.width; ctx.lineJoin = "round"; ctx.lineCap = "round";
+      ctx.beginPath(); g.path.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]));
+      if (g.closed && p >= 1) ctx.closePath();
+      ctx.stroke();
+      if (g.head) { ctx.beginPath(); g.head.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.stroke(); }
+    }
     ctx.restore();
   };
   function roundRect(ctx, x, y, w, h, r) {
@@ -281,10 +335,19 @@
     const lt = T - it.start;
     const g = E.geom(it, lt, variant);
     if (g.hidden) return true;
-    let a = g.opacity * E.fadeAlpha(it, lt) * (alphaMul == null ? 1 : alphaMul);
+    const k = E.kind(it);
+    if (k === "region") return true;   // drawn by compose (it changes what lies below it)
+    // effects pack: in / out animation (box + alpha), camera shake / zoom punch (crop), as EditorRender.Place
+    const st = it.anim ? E.fx.anim(it.anim, lt, +it.dur || 0) : null;
+    if (st && E.fx.animMoves(it.anim)) g.box = E.fx.animBox(g.box, st);
+    if (it.fx && (k === "video" || k === "image")) g.crop = E.fx.cameraCrop(it.fx, lt, g.crop);
+    let a = g.opacity * (st ? st.alpha : 1) * E.fadeAlpha(it, lt) * (alphaMul == null ? 1 : alphaMul);
+    // the area the picture covers (a transition runs inside the union of both pictures, as the export's layer);
+    // a moving picture covers the union of its places over its whole life (as EditorRender.AnimGeometry)
+    const moves = (it.anim && E.fx.animMoves(it.anim)) || ((k === "video" || k === "image") && E.fx.cameraMoves(it.fx)) || hasKfMotion(it);
+    _lastRect = g.auto === "blur" ? { x: 0, y: 0, w: W, h: H } : null;
     if (a <= 0.002) return true;
     let src = null, sw = 0, sh = 0;
-    const k = E.kind(it);
     if (k === "video") {
       const v = videoFor(it);
       if (v.el.readyState >= 2) { src = v.el; sw = v.el.videoWidth; sh = v.el.videoHeight; }
@@ -292,26 +355,35 @@
     } else if (k === "image") {
       const im = imageItemSrc(it); if (!im) return false;
       src = im; sw = im.naturalWidth; sh = im.naturalHeight;
-    } else if (k === "text") {
-      const bw = g.box.w * W, bh = g.box.h * H;
-      if (bw < 2 || bh < 2) return true;
+    } else if (k === "text" || k === "shape") {
+      // drawn at the item's own box size (as the export's pictures), then laid into the (animated / keyframed) box
+      const ov = it.variants && it.variants[variant || E.variant];
+      const base = (ov && ov.box) || it.box || { x: 0.1, y: 0.72, w: 0.8, h: 0.16 };
+      const bw = Math.max(2, Math.round(base.w * W)), bh = Math.max(2, Math.round(base.h * H));
+      const dw = g.box.w * W, dh = g.box.h * H;
+      if (dw < 1 || dh < 1) return true;
+      if (!_lastRect) _lastRect = moves ? motionRect(it, W, H, variant, 0, 0, k) : clipRect(g.box.x * W, g.box.y * H, dw, dh, W, H);
       const unit = Math.min(W, H);
-      src = textBitmap(it.text, bw, bh, unit); sw = src.width; sh = src.height;
+      src = k === "text" ? textBitmap(E.fx.textAt(it, lt), bw, bh, unit) : shapeBitmap(shapeAt(it, lt), bw, bh, unit);
       ctx.save(); ctx.globalAlpha = Math.min(1, a);
-      ctx.drawImage(src, 0, 0, sw, sh, g.box.x * W, g.box.y * H, bw, bh);
+      ctx.drawImage(src, 0, 0, src.width, src.height, g.box.x * W, g.box.y * H, dw, dh);
       ctx.restore();
       return true;
     }
     if (!src || sw < 2 || sh < 2) return false;
+    const col = E.fx.color(it.color), fl = it.fx ? E.fx.flash(it.fx, lt) : { a: 0 };
     if (g.auto === "blur") {
       const pb = placement(sw, sh, g.crop, { x: 0, y: 0, w: 1, h: 1 }, "cover", W, H);
       if (pb) {
-        ctx.save(); ctx.globalAlpha = Math.min(1, a * 0.55); ctx.filter = "blur(" + Math.round(Math.min(W, H) * 0.03) + "px)";
+        ctx.save(); ctx.globalAlpha = Math.min(1, a * 0.55);
+        ctx.filter = (col ? colorFilter(col) + " " : "") + "blur(" + Math.round(Math.min(W, H) * 0.03) + "px)";
         ctx.drawImage(src, pb.sx, pb.sy, pb.sw, pb.sh, pb.dx, pb.dy, pb.dw, pb.dh); ctx.restore();
       }
     }
     const p = placement(sw, sh, g.crop, g.box, g.fit, W, H);
     if (!p) return true;
+    if (!_lastRect) _lastRect = moves ? motionRect(it, W, H, variant, sw, sh, k) : clipRect(p.dx, p.dy, p.dw, p.dh, W, H);
+    if (col || fl.a > 1e-4) return drawGraded(ctx, it, src, p, a, col, fl, W, H);
     ctx.save(); ctx.globalAlpha = Math.min(1, a);
     if (it.blur > 0) ctx.filter = "blur(" + (it.blur / 1080 * H).toFixed(1) + "px)";
     ctx.drawImage(src, p.sx, p.sy, p.sw, p.sh, p.dx, p.dy, p.dw, p.dh);
@@ -319,6 +391,202 @@
     return true;
   }
   pv.drawItem = drawItem;
+  let _lastRect = null;
+  function clipRect(x, y, w, h, W, H) {
+    const x0 = Math.max(0, x), y0 = Math.max(0, y), x1 = Math.min(W, x + w), y1 = Math.min(H, y + h);
+    return x1 - x0 < 1 || y1 - y0 < 1 ? null : { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+  function hasKfMotion(it) {
+    if (!it.kf) return false;
+    return ["box", "crop", "opacity"].some(p => {
+      const a = it.kf[p];
+      if (!a || a.length < 2) return false;
+      const s = (k) => p === "opacity" ? String(+k.v) : [k.x, k.y, k.w, k.h].map(Number).join(",");
+      return a.some(k => s(k) !== s(a[0]));
+    });
+  }
+  /** Union of a moving item's places over every frame of its life (cached per project revision). */
+  const _motionCache = new Map();
+  function motionRect(it, W, H, variant, sw, sh, k) {
+    const key = [it.id, E.rev, W, H, variant || E.variant, sw, sh].join("|");
+    if (_motionCache.has(key)) return _motionCache.get(key);
+    const fps = E.fps(), n = Math.max(1, Math.round((+it.dur || 0) * fps)), step = Math.max(1, Math.floor(n / 600));
+    let r = null;
+    for (let f = 0; f < n; f += step) {
+      const lt = f / fps, g = E.geom(it, lt, variant);
+      const st = it.anim ? E.fx.anim(it.anim, lt, +it.dur || 0) : null;
+      let box = g.box; if (st && E.fx.animMoves(it.anim)) box = E.fx.animBox(box, st);
+      let q;
+      if (k === "text" || k === "shape") q = { x: box.x * W, y: box.y * H, w: box.w * W, h: box.h * H };
+      else {
+        const crop = it.fx ? E.fx.cameraCrop(it.fx, lt, g.crop) : g.crop;
+        const p = placement(sw, sh, crop, box, g.fit, W, H); if (!p) continue;
+        q = { x: p.dx, y: p.dy, w: p.dw, h: p.dh };
+      }
+      if (q.w > 0 && q.h > 0) r = unionRect(r, q);
+    }
+    r = r ? clipRect(r.x, r.y, r.w, r.h, W, H) : null;
+    if (_motionCache.size > 64) _motionCache.clear();
+    _motionCache.set(key, r);
+    return r;
+  }
+  /** Union of two rects (either may be null). */
+  function unionRect(a, b) {
+    if (!a) return b; if (!b) return a;
+    const x0 = Math.min(a.x, b.x), y0 = Math.min(a.y, b.y);
+    return { x: x0, y: y0, w: Math.max(a.x + a.w, b.x + b.w) - x0, h: Math.max(a.y + a.h, b.y + b.h) - y0 };
+  }
+
+  // ── effects pack: shapes, colour, flash, regions (mirrors of EditorRender.Effects / EditorEngineProject) ──
+  /** The shape an item shows at lt: its settings + the draw-on progress p (quantised as the export's pictures). */
+  function shapeAt(it, lt) {
+    const s = it.shape || { kind: "rect" };
+    return Object.assign({}, s, { p: E.fx.quantProgress(E.fx.drawProgress(s, lt)) });
+  }
+  pv.shapeAt = shapeAt;
+  function shapeBitmap(s, bw, bh, unit) {
+    const key = "shape|" + JSON.stringify(s) + "|" + bw + "|" + bh + "|" + unit;
+    let c = textCache.get(key);
+    if (c) { textCache.delete(key); textCache.set(key, c); return c; }
+    c = document.createElement("canvas"); c.width = Math.max(2, Math.ceil(bw)); c.height = Math.max(2, Math.ceil(bh));
+    E.drawShape(c.getContext("2d"), s, 0, 0, c.width, c.height, unit);
+    textCache.set(key, c);
+    if (textCache.size > 160) textCache.delete(textCache.keys().next().value);
+    return c;
+  }
+
+  // colour: one SVG filter per setting (per-channel slope / intercept, then the saturation matrix, in sRGB values
+  // like the engine's lutrgb + colorchannelmixer)
+  const SVGNS = "http://www.w3.org/2000/svg";
+  const _filters = new Map(); let _svg = null, _filterN = 0;
+  function colorFilter(col) {
+    const per = Math.abs(col.b) > 1e-6 || Math.abs(col.c - 1) > 1e-6 || Math.abs(col.w) > 1e-6, sat = Math.abs(col.s - 1) > 1e-6;
+    if (!per && !sat) return "";
+    const key = [col.b, col.c, col.s, col.w].map(v => v.toFixed(4)).join(",");
+    let id = _filters.get(key);
+    if (!id) {
+      if (!_svg) {
+        _svg = document.createElementNS(SVGNS, "svg"); _svg.setAttribute("aria-hidden", "true");
+        _svg.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;pointer-events:none";
+        document.body.appendChild(_svg);
+      }
+      id = "scfx" + (++_filterN);
+      const f = document.createElementNS(SVGNS, "filter");
+      f.setAttribute("id", id); f.setAttribute("color-interpolation-filters", "sRGB");
+      f.setAttribute("x", "0"); f.setAttribute("y", "0"); f.setAttribute("width", "1"); f.setAttribute("height", "1");
+      if (per) {
+        const ct = document.createElementNS(SVGNS, "feComponentTransfer");
+        ["R", "G", "B"].forEach((ch, i) => {
+          const q = E.fx.channel(col, i), fn = document.createElementNS(SVGNS, "feFunc" + ch);
+          fn.setAttribute("type", "linear"); fn.setAttribute("slope", String(q.slope)); fn.setAttribute("intercept", String(q.icept));
+          ct.appendChild(fn);
+        });
+        f.appendChild(ct);
+      }
+      if (sat) {
+        const m = E.fx.satMatrix(col.s), cm = document.createElementNS(SVGNS, "feColorMatrix");
+        cm.setAttribute("type", "matrix");
+        cm.setAttribute("values", [m[0], m[1], m[2], 0, 0, m[3], m[4], m[5], 0, 0, m[6], m[7], m[8], 0, 0, 0, 0, 0, 1, 0].join(" "));
+        f.appendChild(cm);
+      }
+      _svg.appendChild(f); _filters.set(key, id);
+      if (_filters.size > 64) { const [k0, id0] = _filters.entries().next().value; _filters.delete(k0); const old = _svg.querySelector("#" + id0); if (old) old.remove(); }
+    }
+    return "url(#" + id + ")";
+  }
+  pv.colorFilter = colorFilter;
+  let _fxLayer = null;
+  function fxLayer(w, h) {
+    if (!_fxLayer) _fxLayer = document.createElement("canvas");
+    if (_fxLayer.width < w || _fxLayer.height < h) { _fxLayer.width = Math.max(_fxLayer.width, w); _fxLayer.height = Math.max(_fxLayer.height, h); }
+    const x = _fxLayer.getContext("2d"); x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = "source-over"; x.filter = "none";
+    x.clearRect(0, 0, w, h); return _fxLayer;
+  }
+  /** A picture with colour (brightness, contrast, saturation, warmth, vignette) and / or a flash, drawn through a
+   *  layer the size of its visible part (as EditorRender: colour, vignette, then the flash on the picture's alpha). */
+  function drawGraded(ctx, it, src, p, a, col, fl, W, H) {
+    const x0 = Math.max(0, Math.floor(p.dx)), y0 = Math.max(0, Math.floor(p.dy));
+    const x1 = Math.min(W, Math.ceil(p.dx + p.dw)), y1 = Math.min(H, Math.ceil(p.dy + p.dh));
+    const w = x1 - x0, h = y1 - y0;
+    if (w < 1 || h < 1) return true;
+    const L = fxLayer(w, h), lc = L.getContext("2d");
+    let filt = col ? colorFilter(col) : "";
+    if (it.blur > 0) filt += " blur(" + (it.blur / 1080 * H).toFixed(1) + "px)";
+    lc.filter = filt.trim() || "none";
+    lc.drawImage(src, p.sx, p.sy, p.sw, p.sh, p.dx - x0, p.dy - y0, p.dw, p.dh);
+    lc.filter = "none";
+    if (col && col.v > 1e-6) {
+      // d = 0 in the picture's centre, 1 in its corners (an ellipse over the whole picture, also its off-canvas part)
+      lc.save();
+      lc.beginPath(); lc.rect(0, 0, w, h); lc.clip();
+      lc.globalCompositeOperation = "multiply";
+      lc.translate(p.dx + p.dw / 2 - x0, p.dy + p.dh / 2 - y0); lc.scale(p.dw / 2, p.dh / 2);
+      const gr = lc.createRadialGradient(0, 0, 0, 0, 0, Math.SQRT2);
+      for (let i = 0; i <= 24; i++) { const d = i / 24, v = Math.round(255 * E.fx.vignetteAt(col.v, d)); gr.addColorStop(d, "rgb(" + v + "," + v + "," + v + ")"); }
+      lc.fillStyle = gr; lc.fillRect(-1.5, -1.5, 3, 3);
+      lc.restore();
+      // multiply leaves every pixel opaque: put the picture's own alpha back
+      lc.save(); lc.globalCompositeOperation = "destination-in";
+      lc.drawImage(src, p.sx, p.sy, p.sw, p.sh, p.dx - x0, p.dy - y0, p.dw, p.dh);
+      lc.restore();
+    }
+    if (fl.a > 1e-4) {
+      lc.save(); lc.globalCompositeOperation = "source-atop"; lc.globalAlpha = Math.min(1, fl.a);
+      lc.fillStyle = fl.color || "#ffffff"; lc.fillRect(0, 0, w, h); lc.restore();
+    }
+    ctx.save(); ctx.globalAlpha = Math.min(1, a);
+    ctx.drawImage(L, 0, 0, w, h, x0, y0, w, h);
+    ctx.restore();
+    return true;
+  }
+
+  /** A blur / pixelate region: what is on ctx so far, blurred or pixelated inside the item's (keyframable) box. */
+  let _regA = null, _regB = null;
+  function drawRegion(ctx, it, T, W, H, variant) {
+    const g = E.geom(it, T - it.start, variant);
+    if (g.hidden) return;
+    const b = g.box, cl = (v, m) => Math.max(0, Math.min(m, v));
+    const x0 = cl(b.x * W, W), y0 = cl(b.y * H, H), x1 = cl((b.x + b.w) * W, W), y1 = cl((b.y + b.h) * H, H);
+    if (x1 - x0 < 1 || y1 - y0 < 1) return;
+    const rg = it.region || {}, pix = String(rg.mode || "blur").toLowerCase() === "pixelate";
+    const amt = Math.max(1, Math.min(200, rg.amount == null ? (pix ? 24 : 18) : +rg.amount || 1));
+    const outH = E.canvasSize(variant).h;
+    const src = ctx.canvas;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(x0, y0, x1 - x0, y1 - y0); ctx.clip();
+    if (pix) {
+      // blocks on the canvas grid, as the export (block size rounded to even output pixels)
+      const blkOut = Math.max(2, Math.round(amt * outH / 1080 / 2) * 2), blk = blkOut * H / outH;
+      const gx0 = Math.floor(x0 / blk) * blk, gy0 = Math.floor(y0 / blk) * blk;
+      const nx = Math.max(1, Math.ceil((x1 - gx0) / blk - 1e-6)), ny = Math.max(1, Math.ceil((y1 - gy0) / blk - 1e-6));
+      if (!_regA) _regA = document.createElement("canvas");
+      _regA.width = nx; _regA.height = ny;
+      const sc = _regA.getContext("2d");
+      sc.imageSmoothingEnabled = true; sc.imageSmoothingQuality = "high";
+      const sw = Math.min(nx * blk, W - gx0), sh = Math.min(ny * blk, H - gy0);
+      sc.drawImage(src, gx0, gy0, sw, sh, 0, 0, sw / blk, sh / blk);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(_regA, 0, 0, sw / blk, sh / blk, gx0, gy0, sw, sh);
+    } else {
+      const sigma = Math.min(300, amt * outH / 1080) * H / outH, m = Math.ceil(3 * sigma);
+      const wx0 = Math.max(0, Math.floor(x0 - m)), wy0 = Math.max(0, Math.floor(y0 - m));
+      const wx1 = Math.min(W, Math.ceil(x1 + m)), wy1 = Math.min(H, Math.ceil(y1 + m));
+      const ww = wx1 - wx0, wh = wy1 - wy0, pw = ww + 2 * m, ph = wh + 2 * m;
+      if (!_regB) _regB = document.createElement("canvas");
+      _regB.width = pw; _regB.height = ph;
+      const rc = _regB.getContext("2d");
+      rc.drawImage(src, wx0, wy0, ww, wh, m, m, ww, wh);
+      // the outermost rows / columns stretched outwards: the blur sees clamped edges (no dark rim at the frame edge)
+      rc.drawImage(_regB, m, m, ww, 1, m, 0, ww, m);
+      rc.drawImage(_regB, m, m + wh - 1, ww, 1, m, m + wh, ww, m);
+      rc.drawImage(_regB, m, 0, 1, ph, 0, 0, m, ph);
+      rc.drawImage(_regB, m + ww - 1, 0, 1, ph, m + ww, 0, m, ph);
+      ctx.filter = "blur(" + sigma.toFixed(2) + "px)";
+      ctx.drawImage(_regB, wx0 - m, wy0 - m);
+    }
+    ctx.restore();
+  }
+  pv.drawRegion = drawRegion;
 
   let layerA = null, layerB = null;
   function layer(n, W, H) {
@@ -352,8 +620,66 @@
         const s = 1 + p * 0.6; ctx.save(); ctx.globalAlpha = 1 - p; ctx.translate(W / 2, H / 2); ctx.scale(s, s); ctx.drawImage(A, -W / 2, -H / 2); ctx.restore();
         draw(B, p); return;
       }
+      // effects pack (mirrors of EditorRender.FlashTrans / GlitchTrans / WhipPan)
+      case "flash": {
+        draw(p < 0.5 ? A : B, 1);
+        ctx.save(); ctx.globalAlpha = Math.max(0, 1 - Math.abs(1 - 2 * p)); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); ctx.restore();
+        return;
+      }
+      case "glitch": {
+        const n = E.fx.GLITCH_SLICES, steps = E.fx.GLITCH_STEPS, gi = 1 - Math.abs(1 - 2 * p);
+        const s = Math.min(steps - 1, Math.floor(p * steps));
+        const row = (i) => i >= n ? H : Math.round(i * H / n / 2) * 2;
+        for (let i = 0; i < n; i++) {
+          const y0 = row(i), y1 = row(i + 1);
+          if (y1 - y0 < 1) continue;
+          const src = p > 0.5 + 0.35 * gi * E.fx.rnd(i + 31, s) ? B : A;
+          const d = Math.round(0.09 * W * gi * E.fx.rnd(i, s)), dx = ((d % W) + W) % W;
+          ctx.drawImage(src, 0, y0, W, y1 - y0, dx, y0, W, y1 - y0);
+          if (dx > 0) ctx.drawImage(src, 0, y0, W, y1 - y0, dx - W, y0, W, y1 - y0);
+        }
+        return;
+      }
+      case "whippan": {
+        const e = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2, off = W * e;
+        const S = whipLayer(0, W, H), sc = S.getContext("2d");
+        sc.drawImage(A, -off, 0); sc.drawImage(B, W - off, 0);
+        ctx.drawImage(S, 0, 0);
+        const k = Math.sin(Math.PI * p);
+        if (k > 0.004) {
+          // horizontal blur (sigma 2 % of the width): a weighted sum of shifted copies
+          const sigma = Math.max(2, 0.02 * W), Bl = whipLayer(1, W, H), bc = Bl.getContext("2d");
+          const taps = 13, wts = [];
+          for (let j = 0; j < taps; j++) { const x = (j - (taps - 1) / 2) * (2.5 * sigma / ((taps - 1) / 2)); wts.push({ x, w: Math.exp(-x * x / (2 * sigma * sigma)) }); }
+          const sum = wts.reduce((q, t) => q + t.w, 0);
+          bc.globalCompositeOperation = "lighter";
+          for (const t of wts) {
+            bc.globalAlpha = t.w / sum; bc.drawImage(S, t.x, 0);
+            // the gap the shift opens is filled with the edge column (clamped edges, as the engine's blur)
+            if (t.x > 0) bc.drawImage(S, 0, 0, 1, H, 0, 0, t.x, H);
+            else if (t.x < 0) bc.drawImage(S, W - 1, 0, 1, H, W + t.x, 0, -t.x, H);
+          }
+          bc.globalCompositeOperation = "source-over"; bc.globalAlpha = 1;
+          ctx.save(); ctx.globalAlpha = k; ctx.drawImage(Bl, 0, 0); ctx.restore();
+        }
+        return;
+      }
       default: draw(A, 1 - p); draw(B, p); return;   // fade, dissolve
     }
+  }
+  let _sub = [null, null, null];
+  function subLayer(n, W, H) {
+    let c = _sub[n];
+    if (!c) { c = document.createElement("canvas"); _sub[n] = c; }
+    if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+    const x = c.getContext("2d"); x.clearRect(0, 0, W, H); return c;
+  }
+  let _whip = [null, null];
+  function whipLayer(n, W, H) {
+    let c = _whip[n];
+    if (!c) { c = document.createElement("canvas"); _whip[n] = c; }
+    if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+    const x = c.getContext("2d"); x.clearRect(0, 0, W, H); return c;
   }
 
   /** Composite the project at T into ctx (W x H). Returns true when every picture was ready. */
@@ -365,14 +691,26 @@
     const asA = new Set();
     for (const it of list) if (it.trans && T - it.start < it.trans.dur) { const a = E.transFrom(it); if (a) asA.add(a.id); }
     for (const it of list) {
+      if (E.kind(it) === "region") { drawRegion(ctx, it, T, W, H, variant); continue; }
       if (asA.has(it.id)) continue;   // drawn inside the incoming item's transition
       if (it.trans && it.trans.dur > 0 && T - it.start < it.trans.dur) {
         const a = E.transFrom(it);
-        const p = Math.max(0, Math.min(1, (T - it.start) / Math.min(it.trans.dur, it.dur)));
+        // progress by whole frames, as the export (frame k of n shows k / n), so stepped transitions match it exactly
+        const fps = E.fps(), nf = Math.max(1, Math.round(Math.min(it.trans.dur, it.dur) * fps));
+        const p = Math.max(0, Math.min(1, Math.floor((T - it.start) * fps + 1e-6) / nf));
         const LA = layer(0, W, H), LB = layer(1, W, H);
-        if (a && T < E.end(a)) ready = drawItem(LA.getContext("2d"), a, T, W, H, variant) && ready;
-        ready = drawItem(LB.getContext("2d"), it, T, W, H, variant) && ready;
-        transition(ctx, it.trans.type, LA, LB, p, W, H);
+        let ra = null, rb = null;
+        if (a && T < E.end(a)) { _lastRect = null; ready = drawItem(LA.getContext("2d"), a, T, W, H, variant) && ready; ra = _lastRect; }
+        _lastRect = null; ready = drawItem(LB.getContext("2d"), it, T, W, H, variant) && ready; rb = _lastRect;
+        // the transition runs inside the union of both pictures (the export's transition layer), not the whole canvas
+        const R = unionRect(ra, rb);
+        if (!R || (R.x < 1 && R.y < 1 && R.w > W - 2 && R.h > H - 2)) { transition(ctx, it.trans.type, LA, LB, p, W, H); continue; }
+        const rx = Math.floor(R.x), ry = Math.floor(R.y), rw = Math.max(1, Math.ceil(R.x + R.w) - rx), rh = Math.max(1, Math.ceil(R.y + R.h) - ry);
+        const SA = subLayer(0, rw, rh), SB = subLayer(1, rw, rh), SO = subLayer(2, rw, rh);
+        SA.getContext("2d").drawImage(LA, rx, ry, rw, rh, 0, 0, rw, rh);
+        SB.getContext("2d").drawImage(LB, rx, ry, rw, rh, 0, 0, rw, rh);
+        transition(SO.getContext("2d"), it.trans.type, SA, SB, p, rw, rh);
+        ctx.drawImage(SO, rx, ry);
         continue;
       }
       ready = drawItem(ctx, it, T, W, H, variant) && ready;
@@ -414,12 +752,12 @@
       keep.add(it.id);
       const v = videoFor(it);
       if (!v.url) continue;
-      const active = T >= it.start;
+      const active = T >= it.start, held = E.isHold(it);   // a freeze frame stands still on its in-point
       const want = active ? E.srcTime(it, T) : (+it.in || 0);
-      const rate = active ? E.speedAt(it, T - it.start) : 1;
-      if (v.next) stepNext(v, want, rate, playing && active);
+      const rate = active && !held ? E.speedAt(it, T - it.start) : 1;
+      if (v.next) stepNext(v, want, rate, playing && active && !held);
       const el = v.el;
-      if (playing && active) {
+      if (playing && active && !held) {
         if (Math.abs(el.playbackRate - rate) > 0.001 && rate >= 0.0625 && rate <= 16) { try { el.playbackRate = rate; } catch {} }
         const diff = el.currentTime - want;
         if (el.paused) { if (Math.abs(diff) > 0.05) el.currentTime = want; el.play().catch(() => {}); }
@@ -482,7 +820,7 @@
     }
     const tr = E.track(it.track);
     const game = (it.audio && it.audio.game) || { on: true, vol: 1 };
-    let g = active && E.trackAudible(tr) && game.on !== false ? (game.vol == null ? 1 : +game.vol) : 0;
+    let g = active && !E.isHold(it) && E.trackAudible(tr) && game.on !== false ? (game.vol == null ? 1 : +game.vol) : 0;
     if (g > 0) g *= soundFade(it, T);
     if (v.gain) v.gain.gain.setTargetAtTime(g, ctx.currentTime, 0.012);
     else v.el.volume = Math.max(0, Math.min(1, g * pv.volume));
@@ -533,7 +871,7 @@
     const out = [];
     for (const it of E.items()) {
       const tr = E.track(it.track); if (!tr) continue;
-      if (E.kind(it) === "video" && it.audio) {
+      if (E.kind(it) === "video" && it.audio && !E.isHold(it)) {
         for (const k of ["mic", "chat"]) {
           const s = it.audio[k]; if (!s || !s.on || !s.path) continue;
           out.push({ it, kind: k, url: sideUrl(it, k), vol: s.vol == null ? 1 : +s.vol, track: tr });
@@ -716,11 +1054,13 @@
     for (const variant of variants) {
       const { w: W, h: H } = E.canvasSize(variant), unit = Math.min(W, H);
       for (const it of E.items()) {
-        if (E.kind(it) !== "text") continue;
+        const kind = E.kind(it);
+        if (kind !== "text" && kind !== "shape") continue;
         const ov = it.variants && it.variants[variant];
         if (ov && ov.hidden) continue;
         const box = (ov && ov.box) || it.box || { x: 0.1, y: 0.72, w: 0.8, h: 0.16 };   // as C# Build: the base box
-        jobs.push({ text: it.text || {}, bw: Math.max(2, rEven(box.w * W)), bh: Math.max(2, rEven(box.h * H)), unit });
+        const bw = Math.max(2, rEven(box.w * W)), bh = Math.max(2, rEven(box.h * H));
+        for (const s of itemStates(it, E.fps())) jobs.push({ kind, text: s, bw, bh, unit });
       }
       // (caption tracks are burned in by the render engine itself)
     }
@@ -731,11 +1071,38 @@
       const k = await E.call("EditorTextKey", key);
       if (k && k.have) { _uploaded.add(seen); continue; }
       const c = document.createElement("canvas"); c.width = j.bw; c.height = j.bh;
-      E.drawTextBox(c.getContext("2d"), j.text, 0, 0, j.bw, j.bh, j.unit);
+      if (j.kind === "shape") E.drawShape(c.getContext("2d"), j.text, 0, 0, j.bw, j.bh, j.unit);
+      else E.drawTextBox(c.getContext("2d"), j.text, 0, 0, j.bw, j.bh, j.unit);
       const path = await E.call("EditorTextPng", key, c.toDataURL("image/png"));
       if (path) _uploaded.add(seen);
     }
   }
+  // The pictures a text / shape item goes through (mirror of EditorEngineProject.TextStates / ShapeStates / Sample).
+  const MAX_STATES = 1200;
+  function itemStates(it, fps) {
+    if (E.kind(it) === "shape") {
+      const s = it.shape || { kind: "rect" };
+      const key = (p) => { const o = Object.assign({}, s); delete o.draw; o.__shape = 1; o.p = Math.round(p * 1e5) / 1e5; return o; };
+      if (!(s.draw && s.draw.on === true)) return [key(1)];
+      return sample(+it.dur || 0, fps, lt => key(E.fx.quantProgress(E.fx.drawProgress(s, lt))));
+    }
+    const t = it.text || {};
+    const counter = !!(t.counter && typeof t.counter === "object" && t.counter.on !== false);
+    if (!counter && !E.fx.hasTypewriter(it.anim)) return [E.fx.textAt(it, 0)];
+    return sample(+it.dur || 0, fps, lt => E.fx.textAt(it, lt));
+  }
+  function sample(dur, fps, at) {
+    let r = [], last = "";
+    const n = Math.max(1, Math.ceil(dur * fps - 1e-6));
+    for (let k = 0; k < n; k++) {
+      const s = at(k / fps), sig = JSON.stringify(s);
+      if (sig === last) continue;
+      last = sig; r.push(s);
+    }
+    while (r.length > MAX_STATES) r = r.filter((_, i) => i % 2 === 0 || i === r.length - 1);
+    return r;
+  }
+  pv.itemStates = itemStates;
   const _uploaded = new Set();
   // .NET Math.Round (half to even), so the pixel sizes in the cache key match C#
   function rEven(x) { const f = Math.floor(x), d = x - f; if (Math.abs(d - 0.5) < 1e-9) return f % 2 === 0 ? f : f + 1; return Math.round(x); }
