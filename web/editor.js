@@ -171,6 +171,10 @@
     if (!E.P) return;
     const ops = [];
     let item;
+    if (track === "+new") {   // dropped above the top video track: a new track there
+      if (m.kind === "audio") track = null;
+      else { let n = 1; while (E.track("v" + n) || E.item("v" + n)) n++; track = "v" + n; ops.push({ op: "add_track", track: { id: track, kind: "video" } }); }
+    }
     if (m.kind === "clip" || m.kind === "video") {
       const tr = track || (firstTrack("video") || {}).id || "v1";
       item = { type: "video", track: tr, start: t != null ? t : trackEnd(tr) };
@@ -188,6 +192,91 @@
     if (!item) return;
     ops.push({ op: "add_item", item });
     const r = await E.applyMedia(ops, m.kind === "audio" ? "Add music" : m.kind === "image" ? "Add photo" : "Add clip");
+    await afterAdd(r);
+    return r;
+  };
+  // ── drops onto the preview: a layout gesture (side by side, stacked, picture in picture, on top) ──
+  const DROP_ZONES = {
+    left: { label: "Side by side", preset: "left", partner: "right" }, right: { label: "Side by side", preset: "right", partner: "left" },
+    top: { label: "Stacked", preset: "top", partner: "bottom" }, bottom: { label: "Stacked", preset: "bottom", partner: "top" },
+    "pip-tl": { label: "Picture in picture", preset: "pip-tl" }, "pip-tr": { label: "Picture in picture", preset: "pip-tr" },
+    "pip-bl": { label: "Picture in picture", preset: "pip-bl" }, "pip-br": { label: "Picture in picture", preset: "pip-br" },
+    center: { label: "On top" }, place: { label: "Place here" },
+  };
+  const PIP = 0.3, PIP_M = 0.03;   // EditorOps.Layout
+  const ZONE_BOX = {
+    left: [0, 0, 0.5, 1], right: [0.5, 0, 0.5, 1], top: [0, 0, 1, 0.5], bottom: [0, 0.5, 1, 0.5],
+    "pip-tl": [PIP_M, PIP_M, PIP, PIP], "pip-tr": [1 - PIP_M - PIP, PIP_M, PIP, PIP], "pip-bl": [PIP_M, 1 - PIP_M - PIP, PIP, PIP], "pip-br": [1 - PIP_M - PIP, 1 - PIP_M - PIP, PIP, PIP],
+    center: [0, 0, 1, 1], place: [0, 0, 1, 1],
+  };
+  E.DROP_ZONES = DROP_ZONES; E.ZONE_BOX = ZONE_BOX;
+  /** The zone under a normalized point. Main: the outer 30 % left/right is "side by side"; Phone (tall): the top
+   *  and bottom bands are the big ones ("stacked" is the natural layout there). Corners: picture in picture. */
+  function dropZoneAt(nx, ny, phone) {
+    const sx = phone ? 0.2 : 0.3, sy = phone ? 0.34 : 0.22, cx = phone ? 0.24 : 0.17, cy = phone ? 0.13 : 0.24;
+    const L = nx < cx, R = nx > 1 - cx, T = ny < cy, B = ny > 1 - cy;
+    if ((L || R) && (T || B)) return "pip-" + (T ? "t" : "b") + (L ? "l" : "r");
+    const dx = Math.min(nx, 1 - nx) / sx, dy = Math.min(ny, 1 - ny) / sy;
+    if (dx >= 1 && dy >= 1) return "center";
+    if (dx <= dy) return nx < 0.5 ? "left" : "right";
+    return ny < 0.5 ? "top" : "bottom";
+  }
+  /** Hysteresis: the current zone holds until the cursor is a little past its edge, so the overlay never flickers. */
+  function dropZone(nx, ny, phone, cur) {
+    nx = Math.max(0, Math.min(1, nx)); ny = Math.max(0, Math.min(1, ny));
+    const z = dropZoneAt(nx, ny, phone);
+    if (!cur || z === cur || cur === "place") return z;
+    const m = 0.03;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const x = nx + dx * m, y = ny + dy * m;
+      if (x >= 0 && x <= 1 && y >= 0 && y <= 1 && dropZoneAt(x, y, phone) === cur) return cur;
+    }
+    return z;
+  }
+  E.dropZone = dropZone;
+  /** Pictures visible at the playhead in the shown variant (bottom first). */
+  function picturesNow() {
+    const T = pv.now();
+    return pv.activeVisuals(T, E.variant).filter(it => hasPicture(it) && !E.geom(it, Math.max(0, T - it.start), E.variant).hidden);
+  }
+  /** The top-most full-frame picture under the playhead: the one a side-by-side / stacked drop shares the frame with. */
+  function dropPartner() {
+    const T = pv.now();
+    for (const it of picturesNow().slice().reverse()) {
+      const tr = E.track(it.track); if (tr && tr.locked) continue;
+      const g = E.geom(it, Math.max(0, T - it.start), E.variant);
+      if (g.auto || E.isFull(g.box)) return it;
+    }
+    return null;
+  }
+  /** The first free video track above every video item that [t, t+d] overlaps (bottom-most such track); else a new
+   *  Video N on top. Never the end of Video 1. */
+  function trackAbove(t, d) {
+    const vids = E.tracks().filter(x => (x.kind || "video") === "video");   // bottom → top
+    const hits = (tr) => E.items().some(i => i.track === tr.id && i.start < t + d - 1e-6 && E.end(i) > t + 1e-6);
+    let top = -1; vids.forEach((tr, i) => { if (hits(tr)) top = i; });
+    for (let i = top + 1; i < vids.length; i++) if (!vids[i].locked && !hits(vids[i])) return { id: vids[i].id };
+    let n = 1; while (E.track("v" + n) || E.item("v" + n)) n++;
+    return { id: "v" + n, add: { op: "add_track", track: { id: "v" + n, kind: "video" } } };
+  }
+  E.trackAbove = trackAbove;
+  /** Drop a clip / video / photo on the preview: at the playhead, on its own track, laid out by the zone. One undo step. */
+  E.dropOnStage = async (m, zone) => {
+    if (!E.P || !m || !(m.kind === "clip" || m.kind === "video" || m.kind === "image")) return null;
+    const Z = DROP_ZONES[zone] || DROP_ZONES.place;
+    const T = E.snapFrame(Math.max(0, pv.now()));
+    const dur = +m.dur > 0 ? +m.dur : m.kind === "image" ? 5 : 10;
+    const tr = trackAbove(T, dur), partner = Z.partner ? dropPartner() : null;
+    let id; do id = "i" + Math.random().toString(36).slice(2, 9); while (E.item(id) || E.track(id));
+    const item = m.kind === "image" ? { type: "image", src: m.path, dur: 5 } : m.kind === "clip" ? { type: "video", clip: m.name } : { type: "video", src: m.path };
+    Object.assign(item, { id, track: tr.id, start: T });
+    const variant = E.variant === "main" ? undefined : E.variant;
+    const ops = [];
+    if (tr.add) ops.push(tr.add);
+    ops.push({ op: "add_item", item });
+    if (Z.preset) ops.push({ op: "layout", ids: [id], preset: Z.preset, variant });
+    if (partner) ops.push({ op: "layout", ids: [partner.id], preset: Z.partner, variant });
+    const r = await E.applyMedia(ops, Z.label);
     await afterAdd(r);
     return r;
   };
@@ -747,7 +836,7 @@
         const name = el.dataset.name, c = SC.clip(name);
         el.addEventListener("click", () => E.addMedia({ kind: "clip", name }));
         el.addEventListener("dragstart", (e) => { E.dragMedia = { kind: "clip", name, dur: (c && c.duration) || 10 }; e.dataTransfer.setData("text/plain", name); e.dataTransfer.effectAllowed = "copy"; });
-        el.addEventListener("dragend", () => { E.dragMedia = null; tl.dropGhost = null; tl.snapLine = null; tl.invalidate(); });
+        el.addEventListener("dragend", () => { E.dragMedia = null; tl.dropGhost = null; tl.snapLine = null; tl.invalidate(); E.clearStageDrop(); });
       });
       if (window.SCHover) window.SCHover.scan(box);   // rebuilt cards: re-observe them for the warm queue
     } else if (ui.binTab === "media") {
@@ -771,7 +860,7 @@
         const m = { kind: el.dataset.kind, path: el.dataset.path, dur: el.dataset.kind === "image" ? 5 : 10 };
         el.addEventListener("click", () => E.addMedia(m));
         el.addEventListener("dragstart", (e) => { E.dragMedia = m; e.dataTransfer.setData("text/plain", m.path); e.dataTransfer.effectAllowed = "copy"; });
-        el.addEventListener("dragend", () => { E.dragMedia = null; tl.dropGhost = null; tl.invalidate(); });
+        el.addEventListener("dragend", () => { E.dragMedia = null; tl.dropGhost = null; tl.snapLine = null; tl.invalidate(); E.clearStageDrop(); });
       });
     } else {
       const list = E.native ? (await E.call("EditorListProjects")) || [] : [];
@@ -899,11 +988,58 @@
         ["Delete", () => E.apply({ op: "delete_items", ids: [it.id] })],
       ]);
     });
-    // drops onto the stage = add at the playhead
+    // drops onto the stage: clips, videos and photos are a layout gesture (zones); music is added at the playhead
     const st = $("#edStage");
-    st.addEventListener("dragover", (e) => { if (E.dragMedia) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } });
-    st.addEventListener("drop", (e) => { if (!E.dragMedia) return; e.preventDefault(); const m = E.dragMedia; E.dragMedia = null; E.addMedia(m, m.kind === "clip" || m.kind === "video" ? null : pv.now()); });
+    const over = (e) => {
+      if (!E.dragMedia) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = "copy";
+      stageDragOver(e);
+    };
+    st.addEventListener("dragenter", over);   // the first event over the preview is a dragenter alone: show the zone at once
+    st.addEventListener("dragover", over);
+    st.addEventListener("dragleave", (e) => {
+      if (e.relatedTarget && st.contains(e.relatedTarget)) return;
+      const r = st.getBoundingClientRect();
+      if (!e.relatedTarget && e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom) return;
+      E.clearStageDrop();
+    });
+    st.addEventListener("drop", (e) => {
+      if (!E.dragMedia) return;
+      e.preventDefault();
+      const m = E.dragMedia, zone = _drop.zone || stageZone(e, null);
+      E.dragMedia = null; E.clearStageDrop();
+      if (m.kind === "audio") E.addMedia(m, pv.now());
+      else E.dropOnStage(m, zone);
+    });
   }
+  // the drop overlay: a ghost of where the new item lands (+ a faint outline of the picture it shares the frame with)
+  const _drop = { zone: null, sig: "" };
+  function stageZone(e, cur) {
+    if (!picturesNow().length) return "place";
+    const r = stageRect(); if (!r || r.width < 2) return "center";
+    return dropZone((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, E.variant === "phone", cur);
+  }
+  function stageDragOver(e) {
+    const m = E.dragMedia;
+    if (!m || m.kind === "audio" || isFs()) { E.clearStageDrop(); return; }
+    const zone = stageZone(e, _drop.zone);
+    _drop.zone = zone;
+    const partner = DROP_ZONES[zone].partner ? dropPartner() : null;
+    const sig = zone + "|" + (partner ? partner.id : "");
+    if (sig === _drop.sig) return;
+    _drop.sig = sig;
+    const wrap = $("#edCanvasWrap"); if (!wrap) return;
+    let el = $("#edDrop");
+    if (!el) { el = document.createElement("div"); el.id = "edDrop"; el.className = "ed-drop"; wrap.appendChild(el); }
+    const pct = (b) => `left:${(b[0] * 100).toFixed(3)}%;top:${(b[1] * 100).toFixed(3)}%;width:${(b[2] * 100).toFixed(3)}%;height:${(b[3] * 100).toFixed(3)}%`;
+    el.dataset.zone = zone;
+    el.innerHTML = (partner ? `<div class="ed-drop-other" style="${pct(ZONE_BOX[DROP_ZONES[zone].partner])}"></div>` : "")
+      + `<div class="ed-drop-ghost${ZONE_BOX[zone][2] < 0.5 ? " small" : ""}" style="${pct(ZONE_BOX[zone])}"><span class="ed-drop-label">${esc(DROP_ZONES[zone].label)}</span></div>`;
+  }
+  E.clearStageDrop = () => {
+    _drop.zone = null; _drop.sig = "";
+    const el = $("#edDrop"); if (el) el.remove();
+  };
   function pickAt(e) {
     const r = stageRect(); if (!r) return null;
     const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
@@ -2200,6 +2336,7 @@
     }
     if (isTyping(e) || document.querySelector(".confirm-ov")) return;
     const k = e.key, ctrl = e.ctrlKey || e.metaKey, shift = e.shiftKey;
+    if (k === "Escape" && $("#edDrop")) { E.dragMedia = null; E.clearStageDrop(); tl.dropGhost = null; tl.invalidate(); e.preventDefault(); e.stopPropagation(); return; }
     let handled = true;
     if ((k === "f" || k === "F") && !ctrl && !e.altKey) { if (!e.repeat) toggleFs(); e.preventDefault(); e.stopPropagation(); return; }
     if (isFs()) {

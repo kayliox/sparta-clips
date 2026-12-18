@@ -108,7 +108,7 @@ Each op is an object with `"op"` plus its fields.
 | `delete_items` | `ids` | items or caption cues |
 | `duplicate_items` | `ids`, `offset?`, `track?` | default offset = right after the group |
 | `set_transition` | `id`, `type`, `dur` | 18 types: fade, fadeblack, fadewhite, wipeleft, wiperight, wipeup, wipedown, slideleft, slideright, slideup, slidedown, circleopen, circleclose, dissolve, zoomin, flash, glitch, whippan. `none` removes it and puts the item back on the cut. Not on regions |
-| `layout` | `ids`, `preset`, `variant?` | full, left, right, top, bottom, side, stack, grid, pip-tl, pip-tr, pip-bl, pip-br, center. With `variant: "phone"` only the phone box changes |
+| `layout` | `ids`, `preset`, `variant?` | full, left, right, top, bottom, side, stack, grid, pip-tl, pip-tr, pip-bl, pip-br, center. With `variant: "phone"` only the phone box and fit change (halves cover their part, PiP and full contain), the main version stays |
 
 ### Canvas and project
 

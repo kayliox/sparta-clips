@@ -157,6 +157,13 @@ body.ed-resizing-col .ed-root,body.ed-resizing-row .ed-root{user-select:none}
 .ed-box.crop .ed-h{background:var(--amber)}
 .ed-h-nw{left:0;top:0;cursor:nwse-resize}.ed-h-n{left:50%;top:0;cursor:ns-resize}.ed-h-ne{left:100%;top:0;cursor:nesw-resize}.ed-h-e{left:100%;top:50%;cursor:ew-resize}
 .ed-h-se{left:100%;top:100%;cursor:nwse-resize}.ed-h-s{left:50%;top:100%;cursor:ns-resize}.ed-h-sw{left:0;top:100%;cursor:nesw-resize}.ed-h-w{left:0;top:50%;cursor:ew-resize}
+/* drop on the preview: where the new clip lands (ghost + label) and the picture it shares the frame with */
+.ed-drop{position:absolute;inset:0;pointer-events:none;z-index:4;background:rgba(0,0,0,.28)}
+.ed-drop-ghost{position:absolute;box-sizing:border-box;border:2px solid #ffd23f;background:rgba(255,210,63,.2);border-radius:3px;box-shadow:0 0 0 1px rgba(0,0,0,.5),0 0 18px rgba(255,210,63,.35);display:flex;align-items:center;justify-content:center}
+.ed-drop-other{position:absolute;box-sizing:border-box;border:1.5px dashed rgba(255,255,255,.6);background:rgba(255,255,255,.05);border-radius:3px}
+.ed-drop-label{height:24px;box-sizing:border-box;display:inline-flex;align-items:center;padding:0 .75rem;border-radius:var(--r-pill);background:rgba(14,14,18,.88);border:1px solid rgba(255,210,63,.6);
+  color:#fff;font-size:var(--text-xs);font-weight:650;line-height:1.25;white-space:nowrap;max-width:calc(100% - 8px);overflow:hidden;text-overflow:ellipsis}
+.ed-drop-ghost.small .ed-drop-label{padding:0 .5rem;font-size:var(--text-2xs);height:20px}
 .ed-crop-mask{position:absolute;inset:0;background:rgba(0,0,0,.55);pointer-events:none}
 .ed-thirds{position:absolute;inset:0;pointer-events:none;background:
   linear-gradient(90deg,transparent calc(33.33% - .5px),rgba(255,255,255,.35) calc(33.33% - .5px),rgba(255,255,255,.35) calc(33.33% + .5px),transparent calc(33.33% + .5px),transparent calc(66.66% - .5px),rgba(255,255,255,.35) calc(66.66% - .5px),rgba(255,255,255,.35) calc(66.66% + .5px),transparent calc(66.66% + .5px)),

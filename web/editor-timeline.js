@@ -58,6 +58,7 @@
     cv.addEventListener("wheel", onWheel, { passive: false });
     host.querySelector(".ed-tl-headlist").addEventListener("wheel", (e) => { e.preventDefault(); scrollY(e.deltaY); }, { passive: false });
     // drops from the bin
+    main.addEventListener("dragenter", onDragOver);
     main.addEventListener("dragover", onDragOver);
     main.addEventListener("dragleave", () => { tl.dropGhost = null; tl.invalidate(); });
     main.addEventListener("drop", onDrop);
@@ -542,17 +543,20 @@
     const m = E.dragMedia, isAudio = m.kind === "audio";
     let r = rowAt(y);
     if (!r || (r.t.kind === "audio") !== isAudio || r.t.kind === "captions") r = null;
+    // a picture dropped above the top video track (ruler, captions row) starts a new track there
+    const topVid = !isAudio && layout().rows.find(x => (x.t.kind || "video") === "video");
+    const newTrack = !isAudio && !r && (!topVid || y < RULER + topVid.y - tl.y0);
     let t = Math.max(0, xToT(x));
     const dur = m.dur || 5;
     const s = snapTo([t, t + dur], snapPoints(new Set()), e.altKey); if (s) { t += s.delta; tl.snapLine = s.t; } else tl.snapLine = null;
-    tl.dropGhost = { t: E.snapFrame(Math.max(0, t)), dur, track: r ? r.t.id : null, kind: m.kind, name: m.name };
+    tl.dropGhost = { t: E.snapFrame(Math.max(0, t)), dur, track: r ? r.t.id : null, newTrack, kind: m.kind, name: m.name };
     tl.invalidate();
   }
   function onDrop(e) {
     if (!E.dragMedia || !tl.dropGhost) return;
     e.preventDefault();
     const g = tl.dropGhost; tl.dropGhost = null; tl.snapLine = null; tl.invalidate();
-    E.addMedia && E.addMedia(E.dragMedia, g.t, g.track);
+    E.addMedia && E.addMedia(E.dragMedia, g.t, g.newTrack ? "+new" : g.track);
     E.dragMedia = null;
   }
 
@@ -679,6 +683,17 @@
     }
     c.restore();
     drawRuler(c, W, T);
+    // drop ghost for a new track above the top video track: a line where the track appears + the clip's span
+    if (tl.dropGhost && tl.dropGhost.newTrack) {
+      const tv = lay.rows.find(x => (x.t.kind || "video") === "video");
+      const ly = Math.max(RULER, tv ? RULER + tv.y - tl.y0 : RULER) + 0.5, gh = 18, gy = ly - gh - 1;
+      const gx = tToX(tl.dropGhost.t), gw = Math.max(4, tl.dropGhost.dur * tl.pps);
+      c.strokeStyle = COL.snap; c.lineWidth = 2; c.beginPath(); c.moveTo(0, ly); c.lineTo(W, ly); c.stroke();
+      c.fillStyle = "rgba(255,210,63,.22)"; c.strokeStyle = COL.snap; c.lineWidth = 1; c.setLineDash([4, 3]);
+      E.roundRect(c, gx, gy, gw, gh, 4); c.fill(); c.stroke(); c.setLineDash([]);
+      c.font = "600 10.5px 'Segoe UI', sans-serif"; c.textBaseline = "middle"; c.fillStyle = "#fff";
+      c.fillText("New track", Math.max(4, gx) + 6, gy + gh / 2);
+    }
     // snap guide
     if (tl.snapLine != null) {
       const x = Math.round(tToX(tl.snapLine)) + 0.5;

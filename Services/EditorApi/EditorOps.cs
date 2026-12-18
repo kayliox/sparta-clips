@@ -906,6 +906,7 @@ namespace SpartaClips
                     var vs = Child(it, "variants");
                     var v = Child(vs, variant!);
                     v["box"] = Rect(r.x, r.y, r.w, r.h);
+                    if (!drawnItem) v["fit"] = r.fit;   // halves fill their part of this output too (as in the main one)
                 }
                 Touch(c, it);
             }
