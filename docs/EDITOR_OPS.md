@@ -139,6 +139,7 @@ Each op is an object with `"op"` plus its fields.
 | `freeze_frame` | `id`, `t`, `hold?`, `ripple?` | stops a video clip on the frame at timeline time `t` for `hold` seconds (0.1 to 60, default 2), then it plays on from the same frame. The clip is split at `t` and a frozen copy (`hold: true`, no sound) goes between the halves. `ripple: "track"` (default) moves the later items of the track by `hold`; `"all"` moves every later item, marker and caption cue. Label "Freeze frame" |
 | `add_lower_third` | `title?`, `sub?`, `accent?`, `color?`, `text?`, `start?`, `dur?`, `track?`, `box?` | a text item in the lower-third style: bottom left, dark rounded box, accent bar, second line, slides in and fades out. `text` overrides any style field. Label "Add lower third" |
 | `set_look` | `id` or `ids`, `look` | writes the look's colour values into `color` (vivid, cinematic, warm, cold, bw); `none` removes the colour. Video and image only |
+| `set_crop` | `id`, `ids` or `src`, `crop` {x,y,w,h}, `fit?`, `phone?` | sets the part of the source that clips and photos show (0..1 of the source). `src` = every clip and photo of that file. Replaces crop keyframes; a full crop removes the crop. `fit` `cover` (fill the box) or `contain`. `phone: true` sets the phone version's crop and fit too; otherwise the phone version keeps its own. The control API's `detect_bars` gives the crop that removes black bars |
 
 Everything else is plain fields set with `add_item` / `update_item`: `anim`,
 `fx`, `color`, `shape`, `region`, the text's lower-third and counter fields.

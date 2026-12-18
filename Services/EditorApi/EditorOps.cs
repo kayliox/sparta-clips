@@ -55,6 +55,7 @@ namespace SpartaClips
                 case "freeze_frame": FreezeFrame(c, op); break;
                 case "add_lower_third": AddLowerThird(c, op); break;
                 case "set_look": SetLook(c, op); break;
+                case "set_crop": SetCrop(c, op); break;
                 default: throw new ArgumentException("unknown op '" + name + "'");
             }
         }
@@ -911,6 +912,44 @@ namespace SpartaClips
                 Touch(c, it);
             }
             c.Label ??= "Layout";
+        }
+
+        /// <summary>set_crop {id | ids | src, crop:{x,y,w,h} (0..1 of the source), fit?:'cover'|'contain', phone?:bool}: the part of
+        /// the source clips and photos show (the crop pop-up). src = every clip / photo of that file. The crop replaces crop
+        /// keyframes; phone:true sets the phone version's crop (and fit) too, else the phone version keeps its own.</summary>
+        private static void SetCrop(EditorProjectStore.OpCtx c, JObject op)
+        {
+            var ids = (op["ids"] as JArray)?.Select(x => (string?)x).ToList() ?? new List<string?>();
+            if (op["id"] != null) ids.Add((string?)op["id"]);
+            string? src = (string?)op["src"];
+            if (!string.IsNullOrEmpty(src))
+                ids.AddRange(Items(c).OfType<JObject>().Where(i => Kind(i) is "video" or "image" && string.Equals((string?)i["src"], src, StringComparison.OrdinalIgnoreCase)).Select(i => (string?)i["id"]));
+            ids = ids.Where(x => !string.IsNullOrEmpty(x)).Distinct().ToList();
+            if (ids.Count == 0) throw new ArgumentException("set_crop needs id, ids or src (with clips of that file)");
+            if (op["crop"] is not JObject cr) throw new ArgumentException("'crop' must be {x,y,w,h}");
+            double x = Math.Clamp(D(cr["x"], 0), 0, 1), y = Math.Clamp(D(cr["y"], 0), 0, 1);
+            double w = Math.Clamp(D(cr["w"], 1), 0.01, 1 - x), h = Math.Clamp(D(cr["h"], 1), 0.01, 1 - y);
+            if (w < 0.01 || h < 0.01) throw new ArgumentException("the crop is too small");
+            string? fit = (string?)op["fit"];
+            if (fit != null && fit != "cover" && fit != "contain") throw new ArgumentException("fit must be 'cover' or 'contain'");
+            bool phone = (bool?)op["phone"] == true;
+            bool full = Math.Abs(x) < 1e-6 && Math.Abs(y) < 1e-6 && Math.Abs(w - 1) < 1e-6 && Math.Abs(h - 1) < 1e-6;
+            foreach (var id in ids)
+            {
+                var (it, _, cap) = Find(c, id);
+                if (cap != null || Kind(it) is not ("video" or "image")) throw new ArgumentException("crops go on clips and photos");
+                if (full) it.Remove("crop"); else it["crop"] = Rect(x, y, w, h);
+                if (it["kf"] is JObject kf) { kf.Remove("crop"); if (!kf.HasValues) it.Remove("kf"); }
+                if (fit != null) it["fit"] = fit;
+                if (phone)
+                {
+                    var v = Child(Child(it, "variants"), "phone");
+                    if (full) v.Remove("crop"); else v["crop"] = Rect(x, y, w, h);
+                    if (fit != null) v["fit"] = fit;
+                }
+                Touch(c, it);
+            }
+            c.Label ??= "Crop";
         }
 
         private static void SetCanvas(EditorProjectStore.OpCtx c, JObject op)

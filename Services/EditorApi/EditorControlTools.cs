@@ -23,6 +23,7 @@ namespace SpartaClips
             "delete_items {ids} | duplicate_items {ids, offset?, track?} | set_transition {id, type:'fade'|'fadeblack'|'fadewhite'|'wipeleft'|'wiperight'|'wipeup'|'wipedown'|'slideleft'|'slideright'|'slideup'|'slidedown'|'circleopen'|'circleclose'|'dissolve'|'zoomin'|'flash'|'glitch'|'whippan'|'none', dur} | " +
             "freeze_frame {id, t, hold?, ripple?:'track'|'all'} | add_lower_third {title, sub?, start, dur?, track?, accent?} | set_look {id|ids, look:'vivid'|'cinematic'|'warm'|'cold'|'bw'|'none'} | " +
             "layout {ids, preset:'full'|'left'|'right'|'top'|'bottom'|'side'|'stack'|'grid'|'pip-tl'|'pip-tr'|'pip-bl'|'pip-br'|'center', variant?:'phone'} | " +
+            "set_crop {id|ids|src, crop:{x,y,w,h}, fit?:'cover'|'contain', phone?:bool} (src = every clip of that file; detect_bars gives the crop that removes black bars) | " +
             "set_canvas {preset:'21:9'|'16:9'|'4:3'|'9:16'|'1:1', h?, fps?, bg?} | set_project {set:{name, output:{loudness:{on,lufs}, phone:{mode:'crop'|'blur'}}}} | " +
             "add_marker {t, label?, color?} | update_marker {id, set} | delete_marker {id} | " +
             "set_keyframe {id, prop:'box'|'crop'|'opacity', t (item-local), value?, ease?:'linear'|'in'|'out'|'inout'|'hold'} | delete_keyframe {id, prop, t?} | " +
@@ -85,6 +86,11 @@ namespace SpartaClips
                 Tool("job_status", "Status of a render-queue job (or all jobs): state queued|running|done|failed|cancelled, progress, files.", new JObject { ["id"] = P("string", "job id (omit for all)") }),
                 Tool("cancel_job", "Cancel a render-queue job (omit id = the running one). Its files are removed.", new JObject { ["id"] = P("string", "job id") }),
                 Tool("remove_job", "Remove a finished job from the render queue list (its files stay).", new JObject { ["id"] = P("string", "job id") }, "id"),
+                Tool("detect_bars", "Find black bars (letterbox / pillarbox) in a clip: samples frames across it and returns the picture area as rect {x,y,w,h} (0..1 of the source, use it as set_crop's crop) and px (source pixels). found:false when there are none (partial: the bars when only part of the clip has them); dark scenes are not mistaken for bars.", new JObject
+                {
+                    ["id"] = P("string", "a video / photo item on the timeline (samples the part it uses)"),
+                    ["clip"] = P("string", "or a clip name from list_clips"), ["path"] = P("string", "or a file path"),
+                }),
                 Tool("generate_captions", "Automatic captions for a clip on the timeline: listens to its sound (speech recognition on this PC) and puts timed captions with word highlighting on the captions track (one undo step; cues of other clips stay). Returns the recognised text. Needs Settings > Automatic captions on (off by default; turning it on downloads the speech model once, about 205 MB); while it is off this returns the error \"Automatic captions are off in Settings\" and downloads nothing.", new JObject
                 {
                     ["id"] = P("string", "the video item's id (default: the first clip on the timeline)"),
@@ -231,6 +237,12 @@ namespace SpartaClips
                         return EditorJobs.Cancel((string?)a["id"]) ? Ok(new JObject { ["cancelled"] = true }) : Err("no running or queued job with that id");
                     case "remove_job":
                         return EditorJobs.Remove((string?)a["id"] ?? "") ? Ok(new JObject { ["removed"] = true }) : Err("no finished job with that id");
+                    case "detect_bars":
+                    {
+                        var (path, t0, t1) = BarsSource(a);
+                        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+                        return Ok(await EditorBars.DetectAsync(path, t0, t1, cts.Token));
+                    }
                     case "generate_captions":
                     {
                         if (!EditorCaptionsGen.Enabled) return Err(EditorCaptionsGen.OffError + ". The user can turn it on there (it downloads the speech model once, about 205 MB).");
@@ -245,6 +257,24 @@ namespace SpartaClips
                 }
             }
             catch (Exception ex) { return Err(ex.Message); }
+        }
+
+        /// <summary>The file (and source range) detect_bars looks at: an item id, a clip name or a path.</summary>
+        internal static (string path, double t0, double t1) BarsSource(JObject a)
+        {
+            string? id = (string?)a["id"];
+            if (!string.IsNullOrEmpty(id))
+            {
+                var it = EditorProjectStore.AllItems(EditorProjectStore.Current).FirstOrDefault(i => (string?)i["id"] == id) ?? throw new ArgumentException("no item '" + id + "'");
+                string src = (string?)it["src"] ?? throw new ArgumentException("that item has no picture file");
+                double inn = (double?)it["in"] ?? 0, dur = (double?)it["dur"] ?? 0, sp = Math.Clamp((double?)it["speed"] ?? 1, 0.05, 8);
+                return (src, inn, inn + dur * sp);
+            }
+            string? clip = (string?)a["clip"];
+            if (!string.IsNullOrEmpty(clip)) return (ClipLibrary.PathOf(clip!) ?? throw new ArgumentException("no clip named '" + clip + "'"), 0, 0);
+            string? path = (string?)a["path"];
+            if (!string.IsNullOrEmpty(path)) return (path!, 0, 0);
+            throw new ArgumentException("give id, clip or path");
         }
 
         private static JObject Summary()

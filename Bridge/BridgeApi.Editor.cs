@@ -4,6 +4,7 @@
 // onEditorMediaPicked, onEditorPreviewRendered.
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Newtonsoft.Json;
@@ -100,6 +101,23 @@ namespace SpartaClips
                     try { info = (await EditorMedia.ProbeAsync(path)).ToString(Formatting.None); } catch (Exception ex) { DiagLog.Line("EDITOR", "probe failed: " + ex.Message); }
                     PostToWeb("window.onEditorProbe && window.onEditorProbe(" + JsonConvert.SerializeObject(path) + "," + info + ")");
                 }
+            });
+        }
+
+        /// <summary>Black bars of an item's source (the crop pop-up's "Remove black bars") → window.onEditorBars(reqId, result).</summary>
+        public void EditorDetectBars(string itemId, string reqId)
+        {
+            Task.Run(async () =>
+            {
+                string res;
+                try
+                {
+                    var (path, t0, t1) = EditorControlTools.BarsSource(new JObject { ["id"] = itemId });
+                    using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+                    res = (await EditorBars.DetectAsync(path, t0, t1, cts.Token)).ToString(Formatting.None);
+                }
+                catch (Exception ex) { res = new JObject { ["found"] = false, ["error"] = ex.Message }.ToString(Formatting.None); }
+                try { PostToWeb("window.onEditorBars && window.onEditorBars(" + JsonConvert.SerializeObject(reqId ?? "") + "," + res + ")"); } catch { }
             });
         }
 

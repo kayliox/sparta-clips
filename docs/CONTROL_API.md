@@ -53,6 +53,7 @@ Turning the switch off stops the server at once.
 | `job_status` `{id?}` | one job or all of them: state (queued, running, done, failed, cancelled), progress, files |
 | `cancel_job` `{id?}` | cancel a job (default: the running one); its unfinished files are removed |
 | `remove_job` `{id}` | remove a finished job from the queue list; its files stay |
+| `detect_bars` `{id? \| clip? \| path?}` | finds black bars (letterbox or pillarbox) in a timeline item's part of its file, a library clip or a file. Samples frames across it (about one every 5 s, 8 to 16) and returns `found`, `rect` (the picture area as 0..1 of the source, ready for `set_crop`), `px` (source pixels) and `bars` (top, bottom, left, right in pixels). Dark scenes are not taken for bars: a line counts as bar only when it is flat black in most samples. When only part of the clip has bars (a split-screen part, a menu), `found` is false and `partial` holds those bars and how many samples showed them |
 | `generate_captions` `{id?, source?}` | automatic captions for a clip on the timeline (default: the first clip). `source`: auto (mic, else chat, else game), mic, chat or game. Needs Settings > Automatic captions to be on (it is off by default); while it is off the call fails with "Automatic captions are off in Settings" and nothing is downloaded. Speech recognition runs on this PC; the model (about 205 MB) is downloaded once when the user turns the setting on. The cues land on the captions track as one undo step; returns the recognised text |
 
 The render queue survives a restart: a job that was running when the app
@@ -61,6 +62,18 @@ closed goes back to the queue and starts again.
 A library clip goes on the timeline with
 `{"op": "add_item", "item": {"clip": "<name from list_clips>", "track": "v1", "start": 0}}`.
 The app fills in the path, length, size and sidecars.
+
+### Removing black bars
+
+`detect_bars` then `set_crop` does what the editor's "Crop and resize" pop-up does
+with "Remove black bars":
+
+```jsonc
+// 1. detect_bars {"id": "i1"}  ->  {"found": true, "rect": {"x": 0, "y": 0.1, "w": 1, "h": 0.8}, ...}
+// 2. crop every clip of that file, filling the frame, the phone version too (one undo step)
+{ "ops": [ { "op": "set_crop", "src": "<the item's src>", "crop": { "x": 0, "y": 0.1, "w": 1, "h": 0.8 }, "fit": "cover", "phone": true } ],
+  "label": "Remove black bars" }
+```
 
 ### Effects through the API
 
