@@ -170,6 +170,15 @@
   /** m: {kind: clip|video|image|audio, name?, path?, dur?}; t/track from a drop (optional). */
   E.addMedia = async (m, t, track) => {
     if (!E.P) return;
+    if (m.external) {   // pictures dropped in from outside (timeline): save them, then add them one after another
+      let r = null;
+      for (const p of await E.saveDroppedFiles(m.files)) {
+        r = await E.addMedia({ kind: "image", path: p }, t, track);
+        const it = r && r.ok && E.item((r.created || []).find(id => E.item(id)) || "");
+        if (it) { t = E.end(it); track = it.track; }
+      }
+      return r;
+    }
     const ops = [];
     let item;
     if (track === "+new") {   // dropped above the top video track: a new track there
@@ -181,10 +190,17 @@
       item = { type: "video", track: tr, start: t != null ? t : trackEnd(tr) };
       if (m.kind === "clip") item.clip = m.name; else item.src = m.path;
     } else if (m.kind === "image") {
-      const at = t != null ? t : E.pv.now();
-      const tr = track ? { id: track } : freeVideoTrack(at, 5, (x) => x.id === ((firstTrack("video") || {}).id) && E.items().some(i => i.track === x.id));
-      if (tr.add) ops.push(tr.add);
-      item = { type: "image", src: m.path, track: tr.id, start: at, dur: 5 };
+      const at = t != null ? t : E.snapFrame(E.pv.now());
+      if (videoUnder(at)) {
+        // over a video: a sticker (small, centred, popping in and out) on the first free track above
+        const tr = track ? { id: track } : trackAbove(at, STICKER_DUR);
+        if (tr.add) ops.push(tr.add);
+        item = Object.assign({ type: "image", src: m.path, track: tr.id, start: at }, await stickerFields(m.path));
+      } else {
+        const tr = track ? { id: track } : freeVideoTrack(at, 5, (x) => x.id === ((firstTrack("video") || {}).id) && E.items().some(i => i.track === x.id));
+        if (tr.add) ops.push(tr.add);
+        item = { type: "image", src: m.path, track: tr.id, start: at, dur: 5 };
+      }
     } else if (m.kind === "audio") {
       let tr = track || (firstTrack("audio") || {}).id;
       if (!tr) { let n = 1; while (E.track("a" + n)) n++; tr = "a" + n; ops.push({ op: "add_track", track: { id: tr, kind: "audio", name: "Music" } }); }
@@ -192,23 +208,77 @@
     }
     if (!item) return;
     ops.push({ op: "add_item", item });
-    const r = await E.applyMedia(ops, m.kind === "audio" ? "Add music" : m.kind === "image" ? "Add photo" : "Add clip");
+    const r = await E.applyMedia(ops, m.kind === "audio" ? "Add music" : m.kind === "image" ? (item.anim ? "Add sticker" : "Add photo") : "Add clip");
     await afterAdd(r);
+    if (r && item.dur) r.addedDur = item.dur;
+    if (r && r.ok && item.anim) showPopped(item);
     return r;
   };
+  /** A sticker added at the paused playhead starts its pop-in at alpha 0, so the frame there shows nothing: step the
+   *  playhead to the end of the pop so it is seen at once. */
+  function showPopped(item) {
+    const d = +((item.anim && item.anim.in) || {}).dur || 0;
+    if (pv.playing || !(d > 0) || Math.abs(pv.now() - item.start) > 1e-3) return;
+    pv.seek(E.snapFrame(Math.min(item.start + d, item.start + item.dur - 1 / E.fps()))); tl.reveal(E.t);
+  }
+  // ── stickers: a photo added over a video comes in small (35 % of the frame height), centred, keeping its shape,
+  // for 3 s, popping in and out. With nothing under the playhead it is still a full-frame photo. ──
+  const STICKER_H = 0.35, STICKER_DUR = 3;
+  // linear: the pop's back-out curve already overshoots; an "out" ease on top would finish it in a frame or two
+  const STICKER_ANIM = () => ({ in: { type: "pop", dur: 0.3, ease: "linear" }, out: { type: "pop", dur: 0.25, ease: "linear" } });
+  E.STICKER = { h: STICKER_H, dur: STICKER_DUR };
+  /** Is a video (a clip) on screen at t, on any track? */
+  function videoUnder(t) {
+    return E.items().some(i => E.kind(i) === "video" && !i.hidden && t >= i.start - 1e-6 && t < E.end(i) - 1e-6 && !(E.track(i.track) || {}).hidden);
+  }
+  E.videoUnder = videoUnder;
+  const _imgSize = new Map();
+  /** A picture file's pixel size ({w, h}, or null when it cannot be read); cached per path. */
+  E.imageSize = (path) => {
+    if (_imgSize.has(path)) return _imgSize.get(path);
+    const p = (async () => {
+      const u = await E.mediaUrl(path); if (!u) return null;
+      return new Promise((res) => {
+        const im = new Image(); let to = 0;
+        const done = (v) => { clearTimeout(to); res(v); };
+        to = setTimeout(() => done(null), 4000);
+        im.onload = () => done(im.naturalWidth > 0 ? { w: im.naturalWidth, h: im.naturalHeight } : null);
+        im.onerror = () => done(null);
+        im.src = u;
+      });
+    })();
+    _imgSize.set(path, p);
+    p.then((v) => { p.value = v; if (!v) _imgSize.delete(path); });
+    return p;
+  };
+  /** The sticker's box in a variant's frame: STICKER_H of the height, the picture's shape, centred (at most 90 % wide). */
+  function stickerBox(sz, variant) {
+    const { w: W, h: H } = E.canvasSize(variant);
+    const ar = sz && sz.w > 0 && sz.h > 0 ? sz.w / sz.h : 1;
+    let h = STICKER_H, w = h * ar * H / W;
+    if (w > 0.9) { h *= 0.9 / w; w = 0.9; }
+    const r = (v) => Math.round(v * 10000) / 10000;
+    return { x: r((1 - w) / 2), y: r((1 - h) / 2), w: r(w), h: r(h) };
+  }
+  E.stickerBox = stickerBox;
+  /** What makes a photo a sticker: its box (main + its own phone box, so it keeps its size in 9:16), 3 s, pop in / out. */
+  async function stickerFields(path) {
+    const sz = await E.imageSize(path);
+    return { box: stickerBox(sz, "main"), variants: { phone: { box: stickerBox(sz, "phone") } }, dur: STICKER_DUR, anim: STICKER_ANIM() };
+  }
   // ── drops onto the preview: a layout gesture (side by side, stacked, picture in picture, on top) ──
   const DROP_ZONES = {
     left: { label: "Side by side", preset: "left", partner: "right" }, right: { label: "Side by side", preset: "right", partner: "left" },
     top: { label: "Stacked", preset: "top", partner: "bottom" }, bottom: { label: "Stacked", preset: "bottom", partner: "top" },
     "pip-tl": { label: "Picture in picture", preset: "pip-tl" }, "pip-tr": { label: "Picture in picture", preset: "pip-tr" },
     "pip-bl": { label: "Picture in picture", preset: "pip-bl" }, "pip-br": { label: "Picture in picture", preset: "pip-br" },
-    center: { label: "On top" }, place: { label: "Place here" },
+    center: { label: "On top" }, place: { label: "Place here" }, sticker: { label: "Sticker" },
   };
   const PIP = 0.3, PIP_M = 0.03;   // EditorOps.Layout
   const ZONE_BOX = {
     left: [0, 0, 0.5, 1], right: [0.5, 0, 0.5, 1], top: [0, 0, 1, 0.5], bottom: [0, 0.5, 1, 0.5],
     "pip-tl": [PIP_M, PIP_M, PIP, PIP], "pip-tr": [1 - PIP_M - PIP, PIP_M, PIP, PIP], "pip-bl": [PIP_M, 1 - PIP_M - PIP, PIP, PIP], "pip-br": [1 - PIP_M - PIP, 1 - PIP_M - PIP, PIP, PIP],
-    center: [0, 0, 1, 1], place: [0, 0, 1, 1],
+    center: [0, 0, 1, 1], place: [0, 0, 1, 1], sticker: [0.35, 0.325, 0.3, 0.35],
   };
   E.DROP_ZONES = DROP_ZONES; E.ZONE_BOX = ZONE_BOX;
   /** The zone under a normalized point. Main: the outer 30 % left/right is "side by side"; Phone (tall): the top
@@ -264,12 +334,16 @@
   /** Drop a clip / video / photo on the preview: at the playhead, on its own track, laid out by the zone. One undo step. */
   E.dropOnStage = async (m, zone) => {
     if (!E.P || !m || !(m.kind === "clip" || m.kind === "video" || m.kind === "image")) return null;
-    const Z = DROP_ZONES[zone] || DROP_ZONES.place;
     const T = E.snapFrame(Math.max(0, pv.now()));
-    const dur = +m.dur > 0 ? +m.dur : m.kind === "image" ? 5 : 10;
+    // a photo dropped "on top" of a video is a sticker
+    const sticker = m.kind === "image" && (zone === "center" || zone === "sticker") && videoUnder(T);
+    if (zone === "sticker" && !sticker) zone = "center";
+    const Z = sticker ? DROP_ZONES.sticker : DROP_ZONES[zone] || DROP_ZONES.place;
+    const dur = sticker ? STICKER_DUR : m.kind === "image" ? 5 : +m.dur > 0 ? +m.dur : 10;
     const tr = trackAbove(T, dur), partner = Z.partner ? dropPartner() : null;
     let id; do id = "i" + Math.random().toString(36).slice(2, 9); while (E.item(id) || E.track(id));
-    const item = m.kind === "image" ? { type: "image", src: m.path, dur: 5 } : m.kind === "clip" ? { type: "video", clip: m.name } : { type: "video", src: m.path };
+    const item = m.kind === "image" ? Object.assign({ type: "image", src: m.path, dur: 5 }, sticker ? await stickerFields(m.path) : null)
+      : m.kind === "clip" ? { type: "video", clip: m.name } : { type: "video", src: m.path };
     Object.assign(item, { id, track: tr.id, start: T });
     const variant = E.variant === "main" ? undefined : E.variant;
     const ops = [];
@@ -279,6 +353,7 @@
     if (partner) ops.push({ op: "layout", ids: [partner.id], preset: Z.partner, variant });
     const r = await E.applyMedia(ops, Z.label);
     await afterAdd(r);
+    if (r && r.ok && sticker) showPopped(item);
     return r;
   };
   /** The broadcast of an apply can land after its result: resolve with the created ITEM ids once they are in E.P. */
@@ -845,14 +920,14 @@
       for (const it of E.items()) if (it.src && !it.clip) used.set(it.src, E.kind(it));
       for (const p of _picked) if (!used.has(p.path)) used.set(p.path, p.kind);
       box.innerHTML = `<div class="ed-media-btns">`
-        + `<button class="gal-btn" data-pick="image" title="Add photos (PNG, JPG, WebP)">${svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>')}<span>Photo</span></button>`
+        + `<button class="gal-btn" data-pick="image" title="Add photos, GIFs and stickers (PNG, JPG, WebP, GIF). Ctrl+V pastes a copied picture">${svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>')}<span>Photo</span></button>`
         + `<button class="gal-btn" data-pick="audio" title="Add music (MP3, WAV, M4A, FLAC, OGG)">${ICO.note}<span>Music</span></button>`
         + `<button class="gal-btn" data-pick="video" title="Add a video file from anywhere">${ICO.film}<span>Video</span></button>`
         + `<button class="gal-btn" data-add-text title="Add a text title at the playhead (T)"><b style="font-size:14px">T</b><span>Text</span></button>`
         + `<button class="gal-btn" data-add-cap title="Add captions (auto-captions when available)">${ICO.cc}<span>Captions</span></button>`
         + `<button class="gal-btn" data-add-fx title="Lower third, counter, shapes, blur, freeze frame, shake, looks">${svg('<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/>')}<span>Effects</span></button></div>`
         + (used.size ? `<div class="ed-media-list">` + [...used].map(([p, k]) => `<div class="ed-media" draggable="true" data-path="${esc(p)}" data-kind="${k}" title="${esc(p)}&#10;Click to add, or drag onto the timeline"><span class="ed-media-ico">${k === "audio" ? ICO.note : k === "image" ? svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>') : ICO.film}</span><span class="ed-media-n">${esc(E.fileName(p))}</span></div>`).join("") + `</div>`
-          : `<div class="ed-bin-empty">Photos, music and videos you add show up here.</div>`);
+          : `<div class="ed-bin-empty">Photos, music and videos you add show up here.<br>Copied a picture or a meme? Press <b>Ctrl+V</b> to paste it at the playhead.</div>`);
       $$("[data-pick]", box).forEach(b => b.addEventListener("click", () => E.native ? E.bridge().EditorPickMedia(b.dataset.pick) : E.toast("Media", "Needs the app")));
       $("[data-add-text]", box).addEventListener("click", () => E.addText());
       $("[data-add-cap]", box).addEventListener("click", () => E.generateCaptions(capItem(), ui.capSrc));
@@ -860,7 +935,7 @@
       $$(".ed-media", box).forEach(el => {
         const m = { kind: el.dataset.kind, path: el.dataset.path, dur: el.dataset.kind === "image" ? 5 : 10 };
         el.addEventListener("click", () => E.addMedia(m));
-        el.addEventListener("dragstart", (e) => { E.dragMedia = m; e.dataTransfer.setData("text/plain", m.path); e.dataTransfer.effectAllowed = "copy"; });
+        el.addEventListener("dragstart", (e) => { E.dragMedia = m; if (m.kind === "image") E.imageSize(m.path); e.dataTransfer.setData("text/plain", m.path); e.dataTransfer.effectAllowed = "copy"; });
         el.addEventListener("dragend", () => { E.dragMedia = null; tl.dropGhost = null; tl.snapLine = null; tl.invalidate(); E.clearStageDrop(); });
       });
     } else {
@@ -897,10 +972,13 @@
     return { title, meta: when, kind };
   }
   function relTime(ms) { const s = (Date.now() - (+ms || 0)) / 1000; if (s < 60) return "just now"; if (s < 3600) return Math.floor(s / 60) + " min ago"; if (s < 86400) return Math.floor(s / 3600) + " h ago"; return Math.floor(s / 86400) + " d ago"; }
+  function notePicked(kind, p) { if (!_picked.some(x => x.path === p)) _picked.push({ path: p, kind: kind === "video" ? "video" : kind }); }
+  let _pickAt = null;   // "Add photo…" from a menu: the time it was asked at
   function onPicked(kind, paths) {
+    const at0 = _pickAt; _pickAt = null;
     if (!paths || !paths.length) return;
-    for (const p of paths) if (!_picked.some(x => x.path === p)) _picked.push({ path: p, kind: kind === "video" ? "video" : kind });
-    (async () => { let t = E.pv.now(); for (const p of paths) { const r = await E.addMedia({ kind: kind === "video" ? "video" : kind, path: p }, kind === "image" ? t : null); if (kind === "image" && r && r.ok) t += 5; } renderBin(); })();
+    for (const p of paths) notePicked(kind, p);
+    (async () => { let t = E.snapFrame(at0 != null ? at0 : E.pv.now()); for (const p of paths) { const r = await E.addMedia({ kind: kind === "video" ? "video" : kind, path: p }, kind === "image" ? t : null); if (kind === "image" && r && r.ok) t += r.addedDur || 5; } renderBin(); })();
   }
   function newProjectDialog() {
     let preset = "21:9";
@@ -979,7 +1057,9 @@
     });
     ov.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      const it = pickAt(e); if (!it) return;
+      const it = pickAt(e);
+      const pics = [["Add photo…", () => E.pickPhoto()], ["Paste image  (Ctrl+V)", () => E.pasteImage()]];
+      if (!it) { if (E.P) E.menu(e.clientX, e.clientY, pics); return; }
       E.sel = new Set([it.id]); E.emitSel();
       E.menu(e.clientX, e.clientY, [
         ...LAYOUTS.slice(0, 6).map(([k, l]) => [l, () => layout(k)]),
@@ -988,6 +1068,8 @@
         ...(hasPicture(it) && E.openCropDialog ? [["Crop and resize…", () => E.openCropDialog(it)]] : []),
         ["Keyframe here  (Shift+K)", () => E.addKeyframeAt(it)],
         ["Delete", () => E.apply({ op: "delete_items", ids: [it.id] })],
+        "-",
+        ...pics,
       ]);
     });
     // drops onto the stage: clips, videos and photos are a layout gesture (zones); music is added at the playhead
@@ -1005,17 +1087,26 @@
       if (!e.relatedTarget && e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom) return;
       E.clearStageDrop();
     });
-    st.addEventListener("drop", (e) => {
+    st.addEventListener("drop", async (e) => {
       if (!E.dragMedia) return;
       e.preventDefault();
-      const m = E.dragMedia, zone = _drop.zone || stageZone(e, null);
+      let m = E.dragMedia; const zone = _drop.zone || stageZone(e, null);
       E.dragMedia = null; E.clearStageDrop();
+      if (m.external) {
+        // pictures from a browser / Explorer: saved into the project's media folder first
+        const paths = await E.saveDroppedFiles(e.dataTransfer.files);
+        if (!paths.length) return;
+        const r = await E.dropOnStage({ kind: "image", path: paths[0] }, zone);
+        let t = E.snapFrame(pv.now()) + ((r && r.ok && E.item((r.created || [])[0]) || {}).dur || 5);
+        for (const p of paths.slice(1)) { const r2 = await E.addMedia({ kind: "image", path: p }, t); t += (r2 && r2.addedDur) || 5; }
+        return;
+      }
       if (m.kind === "audio") E.addMedia(m, pv.now());
       else E.dropOnStage(m, zone);
     });
   }
   // the drop overlay: a ghost of where the new item lands (+ a faint outline of the picture it shares the frame with)
-  const _drop = { zone: null, sig: "" };
+  const _drop = { zone: null, raw: null, sig: "" };
   function stageZone(e, cur) {
     if (!picturesNow().length) return "place";
     const r = stageRect(); if (!r || r.width < 2) return "center";
@@ -1024,10 +1115,18 @@
   function stageDragOver(e) {
     const m = E.dragMedia;
     if (!m || m.kind === "audio" || isFs()) { E.clearStageDrop(); return; }
-    const zone = stageZone(e, _drop.zone);
-    _drop.zone = zone;
+    const raw = stageZone(e, _drop.raw);
+    // a photo "on top" of a video becomes a sticker: the ghost shows its size
+    const zone = raw === "center" && m.kind === "image" && videoUnder(E.snapFrame(pv.now())) ? "sticker" : raw;
+    _drop.raw = raw; _drop.zone = zone;
     const partner = DROP_ZONES[zone].partner ? dropPartner() : null;
-    const sig = zone + "|" + (partner ? partner.id : "");
+    let box = ZONE_BOX[zone];
+    if (zone === "sticker") {
+      const sz = m.path && E.imageSize(m.path), b = stickerBox(sz && sz.value, E.variant);
+      box = [b.x, b.y, b.w, b.h];
+      if (sz && sz.value === undefined) sz.then(() => { if (_drop.zone === "sticker") { _drop.sig = ""; stageDragOver(e); } });
+    }
+    const sig = zone + "|" + (partner ? partner.id : "") + "|" + box.join();
     if (sig === _drop.sig) return;
     _drop.sig = sig;
     const wrap = $("#edCanvasWrap"); if (!wrap) return;
@@ -1036,11 +1135,66 @@
     const pct = (b) => `left:${(b[0] * 100).toFixed(3)}%;top:${(b[1] * 100).toFixed(3)}%;width:${(b[2] * 100).toFixed(3)}%;height:${(b[3] * 100).toFixed(3)}%`;
     el.dataset.zone = zone;
     el.innerHTML = (partner ? `<div class="ed-drop-other" style="${pct(ZONE_BOX[DROP_ZONES[zone].partner])}"></div>` : "")
-      + `<div class="ed-drop-ghost${ZONE_BOX[zone][2] < 0.5 ? " small" : ""}" style="${pct(ZONE_BOX[zone])}"><span class="ed-drop-label">${esc(DROP_ZONES[zone].label)}</span></div>`;
+      + `<div class="ed-drop-ghost${box[2] < 0.5 ? " small" : ""}" style="${pct(box)}"><span class="ed-drop-label">${esc(DROP_ZONES[zone].label)}</span></div>`;
   }
   E.clearStageDrop = () => {
-    _drop.zone = null; _drop.sig = "";
+    _drop.zone = null; _drop.raw = null; _drop.sig = "";
     const el = $("#edDrop"); if (el) el.remove();
+  };
+  // ── pictures from outside the app (a browser, Explorer): dragged onto the preview / timeline, or pasted (Ctrl+V) ──
+  const PIC_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+  const dtHasFiles = (e) => !!(e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files"));
+  const dtHasPicture = (e) => [...((e.dataTransfer && e.dataTransfer.items) || [])].some(i => i.kind === "file" && /^image\//.test(i.type || ""));
+  function onOutsideDrag(e) {
+    if (!dtHasFiles(e) || !visible) return;
+    if (!E.dragMedia && dtHasPicture(e)) E.dragMedia = { kind: "image", external: true, dur: 5 };
+  }
+  function endOutsideDrag() {
+    if (!(E.dragMedia && E.dragMedia.external)) return;
+    E.dragMedia = null; E.clearStageDrop(); tl.dropGhost = null; tl.snapLine = null; tl.invalidate();
+  }
+  document.addEventListener("dragenter", onOutsideDrag, true);
+  document.addEventListener("dragover", onOutsideDrag, true);
+  // a file dropped anywhere else must never open in the window (WebView2 would navigate to it)
+  document.addEventListener("dragover", (e) => { if (dtHasFiles(e) && !e.defaultPrevented) { e.preventDefault(); e.dataTransfer.dropEffect = "none"; } });
+  document.addEventListener("drop", (e) => { if (dtHasFiles(e) && !e.defaultPrevented) e.preventDefault(); endOutsideDrag(); });
+  document.addEventListener("dragleave", (e) => {
+    if (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= innerWidth || e.clientY >= innerHeight) endOutsideDrag();
+  });
+  /** Dropped picture files (File objects, no paths) → saved into the project's media folder → their paths. */
+  E.saveDroppedFiles = async (files) => {
+    const list = [...(files || [])].filter(f => /^image\//.test(f.type || "") || PIC_RE.test(f.name || ""));
+    if (!list.length) { E.toast("Can't add that", "Only pictures can be dropped in from outside. Use + Video or + Audio for the rest."); return []; }
+    const out = [];
+    for (const f of list) {
+      const data = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => res(null); fr.readAsDataURL(f); });
+      const r = data && E.native ? await E.call("EditorSaveImage", data, f.name || "picture") : null;
+      if (r && r.path) { out.push(r.path); notePicked("image", r.path); }
+      else E.toast("Can't add that picture", (r && r.error) || f.name || "");
+    }
+    return out;
+  };
+  /** Ctrl+V / "Paste image": the clipboard's picture (or copied picture files) as stickers at the playhead
+   *  (a full-frame photo when no video is there). */
+  E.pasteImage = async (t) => {
+    if (!E.P) return;
+    if (!E.native) { E.toast("Paste", "Needs the app"); return; }
+    const r = await E.call("EditorPasteImage");
+    const paths = (r && r.paths) || [];
+    if (!paths.length) { E.toast("Nothing to paste", (r && r.error) || "Copy a picture (or a picture file) first, then press Ctrl+V."); return; }
+    let at = E.snapFrame(t != null ? t : pv.now());
+    for (const p of paths) {
+      notePicked("image", p);
+      const a = await E.addMedia({ kind: "image", path: p }, at);
+      if (a && a.ok) at += a.addedDur || 5;
+    }
+    renderBin();
+  };
+  /** "Add photo…" from a menu / the track footer: the picker, then at the playhead (or t). */
+  E.pickPhoto = (t) => {
+    if (!E.native) { E.toast("Media", "Needs the app"); return; }
+    _pickAt = t != null ? t : null;
+    E.bridge().EditorPickMedia("image");
   };
   function pickAt(e) {
     const r = stageRect(); if (!r) return null;
@@ -2323,7 +2477,7 @@
   function shortcutsHtml() {
     const k = [[["Space"], "Play / pause"], [["J", "K", "L"], "Back 1 s · pause · play"], [["←", "→"], "One frame (Shift: 1 s)"], [["↑", "↓"], "Previous / next edit point"], [["Home", "End"], "Start / end"],
       [["S"], "Split at the playhead (also Ctrl+B)"], [["Del"], "Delete the selection"], [["Shift+Del"], "Ripple delete (close the gap)"], [["Ctrl+D"], "Duplicate"], [["Ctrl+Z", "Ctrl+Y"], "Undo / redo"], [["Ctrl+A"], "Select all"],
-      [["Ctrl+←", "Ctrl+→"], "Nudge one frame (Shift: 10)"], [["V", "C"], "Select / razor tool"], [["N"], "Snapping (Alt: off while dragging)"], [["M"], "Marker at the playhead"], [["T"], "Add text"],
+      [["Ctrl+←", "Ctrl+→"], "Nudge one frame (Shift: 10)"], [["V", "C"], "Select / razor tool"], [["N"], "Snapping (Alt: off while dragging)"], [["M"], "Marker at the playhead"], [["T"], "Add text"], [["Ctrl+V"], "Paste a copied picture (a sticker over a video)"],
       [["Shift+K"], "Keyframe the position"], [["P"], "Main / phone preview"], [["F"], "Fullscreen preview (Esc leaves)"], [["G"], "Safe area and grid"], [["Ctrl+=", "Ctrl+−"], "Zoom the timeline (also Ctrl+wheel)"], [["Shift+Z"], "Fit the project"],
       [["Drag"], "On empty timeline space: move along the timeline (a flick glides)"], [["Space+drag"], "Move along the timeline from anywhere (also middle-drag, wheel)"],
       [["Shift+drag"], "Select items with a box (Ctrl+Shift adds)"], [["Hold"], "On the ruler or playhead: zooms in for frame-accurate placement; drag lower for finer moves"],
@@ -2354,6 +2508,7 @@
     else if (ctrl && (k === "a" || k === "A")) { E.sel = new Set(E.items().filter(i => { const t = E.track(i.track); return t && !t.locked; }).map(i => i.id)); E.emitSel(); }
     else if (ctrl && (k === "b" || k === "B")) splitAtPlayhead();
     else if (ctrl && (k === "e" || k === "E")) openExport();
+    else if (ctrl && (k === "v" || k === "V") && !shift && !e.altKey) { if (!e.repeat) E.pasteImage(); }
     else if (ctrl && (k === "=" || k === "+")) tl.zoomBy(1.5);
     else if (ctrl && k === "-") tl.zoomBy(1 / 1.5);
     else if (ctrl && k === "ArrowLeft") nudge(shift ? -10 : -1);

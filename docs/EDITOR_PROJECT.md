@@ -48,7 +48,7 @@ ignores them (EditorEngineProject applies `solo` before the engine sees it).
 {
   "id": "i1", "track": "v1",
   "type": "video",                 // or "image"
-  "src": "C:\\...\\clip.mp4",      // image: png / jpg / webp / bmp
+  "src": "C:\\...\\clip.mp4",      // image: png / jpg / webp / gif / bmp (animated GIF / WebP play, see seq)
   "start": 0.0,                    // position on the timeline
   "dur": 10.5,                     // length on the timeline (after speed)
   "in": 2.0,                       // video only: where in the source it starts
@@ -379,6 +379,26 @@ EditorEngineProject turns a text or shape that changes into an `image` item with
 `seq: [{t, src}]`: item-local times at which the picture changes (sampled every
 output frame, equal neighbours merged, at most 1200 pictures). The engine shows
 each picture from its `t` until the next one.
+
+An animated GIF or WebP `image` item becomes a `seq` too: EditorAnim.cs extracts
+its frames once (PNGs with their transparency, cached by path + size + mtime in
+`%LOCALAPPDATA%\SpartaClips\anim`, at most 1000 frames) and the frames repeat
+over the item's `dur`. Each frame lasts its own delay; a delay under 11 ms counts
+as 0.1 s (as browsers do). The preview decodes the same file with ImageDecoder
+and uses the same rule. A still GIF / WebP stays a plain picture.
+
+### Stickers (editor behaviour)
+
+A photo added at the playhead (Add photo, Ctrl+V, a drop on the timeline, or the
+preview's "On top" zone) while a video is under the playhead comes in as a
+sticker: an ordinary `image` item with a `box` 35 % of the frame height in the
+picture's own shape, centred (at most 90 % wide), its own `variants.phone.box`
+(the same rule for the 9:16 frame), `dur` 3 and `anim` pop in (0.3 s) and out
+(0.25 s), ease `linear` (the pop curve overshoots by itself), on the first free
+video track above. With no video under the playhead
+it is a full-frame photo for 5 s as before. Pasted pictures and pictures dropped
+in from a browser are saved into the project's media folder
+(`projects\<id>.assets`); copied picture files are used where they are.
 
 ## Audio items (on audio tracks)
 

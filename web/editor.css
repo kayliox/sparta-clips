@@ -363,7 +363,7 @@ body.ed-resizing-col .ed-root,body.ed-resizing-row .ed-root{user-select:none}
 .ed-th-btn.on{color:#fff;background:rgba(var(--accent-rgb),.35)}
 .ed-th-btn.th-solo.on{background:rgba(var(--amber-rgb),.45)}
 .ed-tl-addtracks{flex:none;display:flex;gap:3px;padding:.3rem;border-top:1px solid var(--line)}
-.ed-tl-addtracks .ed-mini{flex:1 1 0;min-width:0;height:24px;padding:0 .2rem;font-size:.62rem}
+.ed-tl-addtracks .ed-mini{flex:1 1 auto;min-width:0;height:24px;padding:0 .2rem;font-size:.62rem;white-space:nowrap}
 .ed-tl-main{flex:1;min-width:0;position:relative}
 .ed-tl-canvas{position:absolute;inset:0;display:block;outline:none;touch-action:none}
 .ed-tl-tip{position:absolute;left:0;top:0;pointer-events:none;height:22px;box-sizing:border-box;display:inline-flex;align-items:center;padding:0 .5rem;border-radius:6px;background:rgba(10,10,14,.92);border:1px solid var(--line-2);font-size:.68rem;font-family:var(--mono);line-height:1.25;white-space:nowrap;z-index:2}

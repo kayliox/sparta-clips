@@ -136,7 +136,7 @@ namespace SpartaClips
                         {
                             Title = kind == "audio" ? "Add music" : kind == "image" ? "Add photos" : "Add videos",
                             Filter = kind == "audio" ? "Audio|*.mp3;*.wav;*.m4a;*.aac;*.flac;*.ogg;*.opus|All files|*.*"
-                                   : kind == "image" ? "Images|*.png;*.jpg;*.jpeg;*.webp;*.bmp|All files|*.*"
+                                   : kind == "image" ? "Images|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp|All files|*.*"
                                    : "Videos|*.mp4;*.mov;*.mkv;*.webm|All files|*.*",
                             Multiselect = true, CheckFileExists = true,
                         };
@@ -149,6 +149,91 @@ namespace SpartaClips
                 }));
             }
             catch { Answer(Array.Empty<string>()); }
+        }
+
+        private static readonly string[] PictureExt = { ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp" };
+
+        /// <summary>Ctrl+V / "Paste image": the picture on the clipboard → {paths: [...]} ({paths: []} when there is none).
+        /// Picture files copied in Explorer are used where they are; picture data (a screenshot, "Copy image" in a
+        /// browser) is saved as a PNG into the project's media folder (projects\&lt;id&gt;.assets).</summary>
+        public string EditorPasteImage()
+        {
+            string Read()
+            {
+                var paths = new JArray();
+                try
+                {
+                    if (Clipboard.ContainsFileDropList())
+                    {
+                        foreach (string? f in Clipboard.GetFileDropList())
+                            if (!string.IsNullOrEmpty(f) && System.IO.File.Exists(f) && PictureExt.Contains(System.IO.Path.GetExtension(f).ToLowerInvariant()))
+                            { MainForm.EditorAllowSet[f] = 0; paths.Add(f); }
+                        if (paths.Count > 0) return new JObject { ["paths"] = paths }.ToString(Formatting.None);
+                    }
+                    byte[]? png = null;
+                    // a browser / snipping tool also puts the PNG itself there (it keeps the transparency, a bitmap does not)
+                    foreach (var fmt in new[] { "PNG", "image/png" })
+                    {
+                        if (png != null) break;
+                        try { if (Clipboard.GetData(fmt) is System.IO.MemoryStream ms && ms.Length > 8) png = ms.ToArray(); } catch { }
+                    }
+                    if (png == null && Clipboard.ContainsImage())
+                    {
+                        using var img = Clipboard.GetImage();
+                        if (img != null) { using var o = new System.IO.MemoryStream(); img.Save(o, System.Drawing.Imaging.ImageFormat.Png); png = o.ToArray(); }
+                    }
+                    if (png != null) paths.Add(SavePicture(png, ".png", "pasted"));
+                }
+                catch (Exception ex) { return new JObject { ["paths"] = paths, ["error"] = ex.Message }.ToString(Formatting.None); }
+                return new JObject { ["paths"] = paths }.ToString(Formatting.None);
+            }
+            try { return _form.InvokeRequired ? (string)_form.Invoke(new Func<string>(Read)) : Read(); }
+            catch (Exception ex) { return new JObject { ["paths"] = new JArray(), ["error"] = ex.Message }.ToString(Formatting.None); }
+        }
+
+        /// <summary>A picture dropped from a browser / Explorer (the window only gets its bytes): saved into the project's
+        /// media folder → {path} or {error}.</summary>
+        public string EditorSaveImage(string base64, string name)
+        {
+            try
+            {
+                string b64 = base64 ?? ""; int comma = b64.IndexOf(','); if (comma >= 0 && comma < 100) b64 = b64.Substring(comma + 1);
+                var bytes = Convert.FromBase64String(b64);
+                if (bytes.Length < 8) throw new ArgumentException("empty picture");
+                if (bytes.Length > 64 * 1024 * 1024) throw new ArgumentException("that picture is too big (64 MB at most)");
+                string ext = System.IO.Path.GetExtension(name ?? "").ToLowerInvariant();
+                string sniff = SniffExt(bytes);
+                if (sniff.Length == 0) throw new ArgumentException("not a picture (PNG, JPG, WebP, GIF or BMP)");
+                if (!PictureExt.Contains(ext) || (ext is ".jpeg" ? ".jpg" : ext) != sniff) ext = sniff;
+                string stem = System.IO.Path.GetFileNameWithoutExtension(name ?? "");
+                return new JObject { ["path"] = SavePicture(bytes, ext, stem.Length > 0 ? stem : "dropped") }.ToString(Formatting.None);
+            }
+            catch (Exception ex) { return new JObject { ["error"] = ex.Message }.ToString(Formatting.None); }
+        }
+
+        private static string SniffExt(byte[] b)
+        {
+            if (b.Length >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return ".png";
+            if (b.Length >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) return ".jpg";
+            if (b.Length >= 6 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8') return ".gif";
+            if (b.Length >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') return ".webp";
+            if (b.Length >= 2 && b[0] == 'B' && b[1] == 'M') return ".bmp";
+            return "";
+        }
+
+        /// <summary>Saves picture bytes into the project's media folder once (same bytes → same file).</summary>
+        private static string SavePicture(byte[] bytes, string ext, string stem)
+        {
+            string dir = EditorProjectStore.AssetsDir(EditorProjectStore.CurrentId);
+            string hash;
+            using (var sha = System.Security.Cryptography.SHA1.Create()) hash = Convert.ToHexString(sha.ComputeHash(bytes)).Substring(0, 10).ToLowerInvariant();
+            var clean = new string((stem ?? "").Select(ch => char.IsLetterOrDigit(ch) || ch == '-' || ch == '_' ? ch : '_').ToArray()).Trim('_');
+            if (clean.Length > 40) clean = clean.Substring(0, 40);
+            if (clean.Length == 0) clean = "picture";
+            string path = System.IO.Path.Combine(dir, clean + "_" + hash + ext);
+            if (!System.IO.File.Exists(path)) { System.IO.File.WriteAllBytes(path + ".tmp", bytes); System.IO.File.Move(path + ".tmp", path, true); }
+            MainForm.EditorAllowSet[path] = 0;
+            return path;
         }
 
         /// <summary>The window's drawing of a text item (PNG, base64) for the render engine. key = {text, bw, bh, unit}.</summary>

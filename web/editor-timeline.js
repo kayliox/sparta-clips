@@ -33,7 +33,7 @@
       + `</div><div class="ed-tl-zoom"><button class="ed-ico-btn" data-fit title="Fit the whole project (Shift+Z)">${ICO.fit}</button>`
       + `<input type="range" class="ed-zoom" min="0" max="1000" step="1" title="Zoom (Ctrl+wheel, Ctrl + / -)"></div></div>`
       + `<div class="ed-tl-headlist"><div class="ed-tl-headinner"></div></div>`
-      + `<div class="ed-tl-addtracks"><button class="ed-mini" data-add="video" title="Add a video track">+ Video</button><button class="ed-mini" data-add="audio" title="Add an audio track">+ Audio</button><button class="ed-mini" data-add="captions" title="Add a captions track">+ Captions</button></div></div>`
+      + `<div class="ed-tl-addtracks"><button class="ed-mini" data-add="video" title="Add a video track">+ Video</button><button class="ed-mini" data-add="audio" title="Add an audio track">+ Audio</button><button class="ed-mini" data-add="captions" title="Add a captions track">+ Captions</button><button class="ed-mini" data-add-photo title="Add a photo, GIF or sticker at the playhead (Ctrl+V pastes one)">+ Photo</button></div></div>`
       + `<div class="ed-tl-main"><canvas class="ed-tl-canvas" tabindex="-1"></canvas><div class="ed-tl-tip" hidden></div></div>`;
     tl.host = host;
     tl.canvas = host.querySelector(".ed-tl-canvas"); tl.ctx = tl.canvas.getContext("2d");
@@ -44,6 +44,7 @@
     host.querySelector("[data-snap]").addEventListener("click", () => tl.setSnap(!tl.snap));
     host.querySelector("[data-fit]").addEventListener("click", () => tl.fit(true));
     host.querySelectorAll("[data-add]").forEach(b => b.addEventListener("click", () => E.apply({ op: "add_track", track: { kind: b.dataset.add } })));
+    host.querySelector("[data-add-photo]").addEventListener("click", () => E.pickPhoto && E.pickPhoto());
     tl.zoomEl.addEventListener("input", () => { const t = E.pv.playing ? E.pv.now() : E.t; tl.zoomTo(sliderToPps(+tl.zoomEl.value), tToX(t), false); });
     const main = host.querySelector(".ed-tl-main");
     new ResizeObserver(() => resize(main)).observe(main);
@@ -531,11 +532,20 @@
     } else {
       items.push(["Add marker here  (M)", () => E.apply({ op: "add_marker", t }, "Add marker")]);
       items.push(["Add text here  (T)", () => E.addText && E.addText(t)]);
+      items.push(["Add photo here…", () => E.pickPhoto && E.pickPhoto(t)]);
+      items.push(["Paste image here  (Ctrl+V)", () => E.pasteImage && E.pasteImage(t)]);
       items.push(["Fit project  (Shift+Z)", () => tl.fit(true)]);
     }
     E.menu(e.clientX, e.clientY, items);
   }
 
+  /** A phone override that only sizes the item for 9:16 in the same place (a sticker's own phone box: centred, same
+   *  height) is not a phone layout of its own: no "Phone ·" tag. */
+  function samePlace(it, ph) {
+    if (ph.crop || ph.fit || ph.hidden || !ph.box) return false;
+    const a = it.box || { x: 0, y: 0, w: 1, h: 1 }, b = ph.box;
+    return Math.abs((a.x + a.w / 2) - (b.x + b.w / 2)) < 0.005 && Math.abs((a.y + a.h / 2) - (b.y + b.h / 2)) < 0.005 && Math.abs(a.h - b.h) < 0.005;
+  }
   // ── drops from the bin (HTML5 drag) ──
   function onDragOver(e) {
     if (!E.dragMedia) return;
@@ -548,7 +558,7 @@
     const topVid = !isAudio && layout().rows.find(x => (x.t.kind || "video") === "video");
     const newTrack = !isAudio && !r && (!topVid || y < RULER + topVid.y - tl.y0);
     let t = Math.max(0, xToT(x));
-    const dur = m.dur || 5;
+    const dur = m.kind === "image" && E.videoUnder && E.videoUnder(E.snapFrame(t)) ? E.STICKER.dur : m.dur || 5;   // over a video a photo is a 3 s sticker
     const s = snapTo([t, t + dur], snapPoints(new Set()), e.altKey); if (s) { t += s.delta; tl.snapLine = s.t; } else tl.snapLine = null;
     tl.dropGhost = { t: E.snapFrame(Math.max(0, t)), dur, track: r ? r.t.id : null, newTrack, kind: m.kind, name: m.name };
     tl.invalidate();
@@ -557,7 +567,8 @@
     if (!E.dragMedia || !tl.dropGhost) return;
     e.preventDefault();
     const g = tl.dropGhost; tl.dropGhost = null; tl.snapLine = null; tl.invalidate();
-    E.addMedia && E.addMedia(E.dragMedia, g.t, g.newTrack ? "+new" : g.track);
+    const m = E.dragMedia.external ? Object.assign({ files: [...e.dataTransfer.files] }, E.dragMedia) : E.dragMedia;   // from outside: the files come with the drop
+    E.addMedia && E.addMedia(m, g.t, g.newTrack ? "+new" : g.track);
     E.dragMedia = null;
   }
 
@@ -787,7 +798,7 @@
     if (E.isHold(it)) label = "❚❚ Freeze  " + label;
     const sp = it.ramp && it.ramp.length ? "ramp" : (it.speed && Math.abs(it.speed - 1) > 1e-3 ? (it.speed + "×") : "");
     if (sp) label = "⏱ " + sp + "  " + label;
-    if (it.variants && (it.variants.phone || (it.variants.main && it.variants.main.hidden))) label = "Phone · " + label;
+    if (it.variants && ((it.variants.phone && !samePlace(it, it.variants.phone)) || (it.variants.main && it.variants.main.hidden))) label = "Phone · " + label;
     if (k === "caption") { c.font = "11px 'Segoe UI', sans-serif"; c.fillText(label, lx, y + h / 2 + 2, Math.max(0, x2 - lx - 6)); }
     else c.fillText(label, lx, y + 7.5, Math.max(0, x2 - lx - 6));
     // keyframes strip
