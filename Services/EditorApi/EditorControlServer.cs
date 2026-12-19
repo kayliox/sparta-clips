@@ -1,4 +1,4 @@
-// "Allow Claude to control the editor": a local MCP server (streamable HTTP, JSON responses) on 127.0.0.1 that edits
+// "Allow AI to control the editor": a local MCP server (streamable HTTP, JSON responses) on 127.0.0.1 that edits
 // the editor project through the same operations and undo stack as the window. OFF by default; the port and a random
 // token are kept in %APPDATA%\SpartaClips\control.json; every request needs "Authorization: Bearer <token>".
 // Tools and setup: docs/CONTROL_API.md.

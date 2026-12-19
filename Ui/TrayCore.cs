@@ -41,7 +41,7 @@ namespace SpartaClips
             var _ = _ui.Handle;   // force-create the handle on this (message-pump) thread for marshaling
 
             AppConfig.ApplyEngineSettings();   // push saved capture prefs to the engine so hotkey recording works pre-UI
-            try { EditorControlServer.StartIfEnabled(); } catch { }   // "Allow Claude to control the editor" (off by default)
+            try { EditorControlServer.StartIfEnabled(); } catch { }   // "Allow AI to control the editor" (off by default)
             System.Threading.Tasks.Task.Run(() => { try { EditorJobs.Start(); } catch { } });   // editor render queue: resume unfinished exports
 
             // Recorder → native toast (ALWAYS, so failures reach the user with no window open — the whole tray-first premise)

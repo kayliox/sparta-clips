@@ -730,7 +730,7 @@
   function showApiNote(label) {
     let n = $("#edApiNote");
     if (!n) { n = document.createElement("div"); n.id = "edApiNote"; n.className = "ed-api-note"; $("#edStage").appendChild(n); }
-    n.textContent = "Claude: " + label; n.classList.add("on");
+    n.textContent = "AI: " + label; n.classList.add("on");
     clearTimeout(n._t); n._t = setTimeout(() => n.classList.remove("on"), 2600);
   }
   function updateDur() { const d = $("#edDur"); if (d) d.textContent = "/ " + E.fmtFine(E.duration()); const f = $("#edFsDur"); if (f) f.textContent = E.fmtFine(E.duration()); }
@@ -2439,7 +2439,7 @@
     }));
   }
 
-  // ── control API (remote commands from Claude) ──
+  // ── control API (remote commands from an AI app over MCP) ──
   async function onRemote(cmd) {
     if (!cmd) return;
     try {
@@ -2458,7 +2458,7 @@
     } catch (e) { console.error(e); if (cmd.reqId && E.native) E.bridge().EditorRemoteReply(cmd.reqId, JSON.stringify({ error: String(e) })); }
   }
 
-  // ── settings: "Allow Claude to control the editor" ──
+  // ── settings: "Allow AI to control the editor" ──
   async function wireSettings() {
     const tg = $("#toggleEditorControl"), cfg = $("#ctlConfigBtn"), hint = $("#ctlHint");
     if (!tg || tg._wired) return; tg._wired = true;
@@ -2466,10 +2466,10 @@
     const paint = (info) => {
       const on = !!(info && info.enabled);
       tg.setAttribute("aria-checked", String(on)); if (cfg) cfg.hidden = !on;
-      if (hint) hint.textContent = on && info.url ? "On. Claude Code can connect at " + info.url + " with the token in control.json (Show setup file). Turn off to stop it." : base;
+      if (hint) hint.textContent = on && info.url ? "On. Your AI app can connect over MCP at " + info.url + " with the token in control.json (Show setup file). Turn off to stop it." : base;
     };
     paint(E.native ? await E.call("EditorControlInfo") : null);
-    tg.addEventListener("click", async () => { const on = tg.getAttribute("aria-checked") !== "true"; const info = await E.call("SetEditorControl", on ? "true" : "false"); paint(info); if (on && info && info.enabled) E.toast("Claude control on", "Listening on " + info.url + " (this PC only)."); });
+    tg.addEventListener("click", async () => { const on = tg.getAttribute("aria-checked") !== "true"; const info = await E.call("SetEditorControl", on ? "true" : "false"); paint(info); if (on && info && info.enabled) E.toast("AI control on", "Listening on " + info.url + " (this PC only)."); });
     if (cfg) cfg.addEventListener("click", () => E.call("EditorOpenControlConfig"));
   }
 

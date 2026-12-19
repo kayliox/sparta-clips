@@ -60,7 +60,7 @@ polished and precise ("truly feel like I have the control"). Render engine + pro
       delete, set canvas, ...) applied by the store, recorded on ONE undo/redo stack, and broadcast to the UI
       (`window.onEditorOps`) so the window updates live. Exports read the store, so they work with the window closed.
     - A local HTTP server inside the app: `127.0.0.1` only, a random token stored in `%APPDATA%\SpartaClips\
-      control.json` (with the port), **off by default**, switched on in Settings ("Allow Claude to control the
+      control.json` (with the port), **off by default**, switched on in Settings ("Allow AI to control the
       editor"). Requests without the token are refused.
     - It speaks **MCP over streamable HTTP** (`/mcp`), so Claude Code connects with an `.mcp.json` entry. Tools:
       list_clips, clip_info, list_projects, open_project, new_project, get_project, apply_ops (batch), undo, redo,

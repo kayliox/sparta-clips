@@ -7,7 +7,7 @@ each edit live and can undo it with Ctrl+Z.
 
 ## Turning it on
 
-Settings, **Allow Claude to control the editor**. It is **off by default**.
+Settings, **Allow AI to control the editor**. It is **off by default**.
 
 When it is on, the app starts a small MCP server (streamable HTTP, JSON
 responses) on `127.0.0.1` and writes `%APPDATA%\SpartaClips\control.json`:
