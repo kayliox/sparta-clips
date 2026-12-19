@@ -108,7 +108,7 @@
       if (t <= pts[0].t) return clampSpeed(pts[0].v);
       for (let i = 1; i < pts.length; i++) if (t <= pts[i].t) {
         const span = pts[i].t - pts[i - 1].t, f = span > 0 ? (t - pts[i - 1].t) / span : 1;
-        return clampSpeed(pts[i - 1].v + (pts[i].v - pts[i - 1].v) * E.ease(pts[i].ease || "linear", f));
+        return clampSpeed(pts[i - 1].v + (pts[i].v - pts[i - 1].v) * E.ease(pts[i - 1].ease || "linear", f));
       }
       return clampSpeed(pts[pts.length - 1].v);
     }
@@ -140,7 +140,7 @@
     if (!arr || !arr.length) return base;
     if (lt <= arr[0].t) return pick(arr[0], prop);
     for (let i = 1; i < arr.length; i++) if (lt <= arr[i].t) {
-      const a = arr[i - 1], b = arr[i], span = b.t - a.t, f = E.ease(b.ease || "linear", span > 0 ? (lt - a.t) / span : 1);
+      const a = arr[i - 1], b = arr[i], span = b.t - a.t, f = E.ease(a.ease || "linear", span > 0 ? (lt - a.t) / span : 1);
       if (prop === "opacity") return lerp(+a.v, +b.v, f);
       return { x: lerp(a.x, b.x, f), y: lerp(a.y, b.y, f), w: lerp(a.w, b.w, f), h: lerp(a.h, b.h, f) };
     }
