@@ -1805,7 +1805,6 @@
       } else if (nr) nr.style.display = "none";
     }
   }
-  const EDITOR_ICO = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M3 20h18M7 16v4M12 16v4M17 16v4"/></svg>';
   function renderGallery(host) {
     if (!host) return;
     if (_renaming) return;   // don't blow away an open inline-rename input on a background onClips/onCapture re-render
@@ -1852,7 +1851,6 @@
       </div>
       ${storage}
       ${jobPillHTML()}
-      <button class="gal-btn gal-editor-btn" id="galEditorBtn" title="Open the editor: combine clips, text, music, transitions (E)">${EDITOR_ICO}<span>Editor</span></button>
     </div>`;
     const saving = _replaySaving
       ? `<div class="gal-grid"><div class="gal-card gal-saving" aria-busy="true"><div class="gal-thumb"><span class="gal-spinner"></span></div><div class="gal-meta"><div class="gal-name">Saving replay…</div><div class="gal-sub"><span class="gal-when">just now</span></div></div></div></div>`
@@ -1878,7 +1876,6 @@
       host.querySelectorAll(".gal-size .seg-btn").forEach(x => x.classList.toggle("on", x === b));
     }));
     { const b = $("#galOpenBtn"); if (b) b.addEventListener("click", () => clipsNative.openClipsFolder()); }
-    { const b = $("#galEditorBtn"); if (b) b.addEventListener("click", () => showView("editor")); }
     { const b = $("#galSelectBtn"); if (b) b.addEventListener("click", enterGalSelect); }
     { const b = $("#galDelBtn"); if (b) b.addEventListener("click", onGalDelete); }
     { const b = $("#galRenBtn"); if (b) b.addEventListener("click", onGalRename); }

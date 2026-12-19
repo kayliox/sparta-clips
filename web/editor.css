@@ -3,9 +3,6 @@
    Every control centres its text with flex (no padding-based heights), so text sits on the optical middle. */
 
 /* entry points */
-.gal-editor-btn{display:inline-flex;align-items:center;justify-content:center;gap:.45rem;margin-left:auto;line-height:1.2}
-.gal-head .job-pill:not([hidden]) ~ .gal-editor-btn{margin-left:0}
-.gal-editor-btn svg{flex:none;display:block}
 /* the gallery bar: one button height, text and icons centred (the Editor button sits among these) */
 .gal-head .gal-btn{height:34px;box-sizing:border-box;padding-top:0;padding-bottom:0;display:inline-flex;align-items:center;justify-content:center;gap:.45rem;line-height:1.25}
 .gal-head .gal-btn.ico{width:34px}
