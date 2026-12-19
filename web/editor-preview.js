@@ -136,10 +136,61 @@
     if (!im) { im = new Image(); im.crossOrigin = "anonymous"; im.onload = () => { pv.dirty = true; ensureLoop(); }; im.src = url; imgs.set(url, im); }
     return im.complete && im.naturalWidth > 0 ? im : null;
   }
-  function imageItemSrc(it) {
+  /** The picture of an image item at item-local lt: an animated GIF / WebP shows its frame (looping), else the still. */
+  function imageItemSrc(it, lt) {
     const u = urlCache.get(it.src);
     if (u === undefined) { mediaUrl(it.src).then(() => { pv.dirty = true; ensureLoop(); }); return null; }
+    if (/\.(gif|webp)$/i.test(it.src || "")) {
+      const a = animFor(u);
+      if (a.state === "ready") return a.frames[animIndex(a, lt)];
+    }
     return imgFor(u);
+  }
+  // ── animated GIF / WebP: every frame decoded once (ImageDecoder) with its delay; the same timing rule as the
+  // export's frames (EditorAnim.cs): a delay under 11 ms plays for 0.1 s ──
+  const anims = new Map();
+  const ANIM_MAX_FRAMES = 1000, ANIM_MAX_PIXELS = 160e6;
+  function animFor(url) {
+    let a = anims.get(url);
+    if (!a) { a = { state: "loading", frames: [], starts: [], total: 0 }; anims.set(url, a); loadAnim(url, a); }
+    return a;
+  }
+  pv.animInfo = (path) => { const u = urlCache.get(path); const a = u && anims.get(u); return a ? { state: a.state, frames: a.frames.length, total: a.total, starts: a.starts.slice(0, 50) } : null; };
+  async function loadAnim(url, a) {
+    try {
+      if (typeof ImageDecoder === "undefined") { a.state = "still"; return; }
+      const res = await fetch(url); if (!res.ok) { a.state = "still"; return; }
+      const type = /\.gif(\?|$)/i.test(url) ? "image/gif" : "image/webp";
+      const dec = new ImageDecoder({ data: await res.arrayBuffer(), type });
+      await dec.tracks.ready; await dec.completed;   // selectedTrack is null until the tracks are ready
+      const tr = dec.tracks.selectedTrack;
+      if (!tr || !tr.animated || tr.frameCount < 2) { dec.close(); a.state = "still"; return; }
+      const n = Math.min(tr.frameCount, ANIM_MAX_FRAMES);
+      let t = 0, scale = 1;
+      for (let i = 0; i < n; i++) {
+        const { image } = await dec.decode({ frameIndex: i, completeFramesOnly: true });
+        if (i === 0) { const px = image.displayWidth * image.displayHeight * n; if (px > ANIM_MAX_PIXELS) scale = Math.sqrt(ANIM_MAX_PIXELS / px); }
+        const opts = scale < 1 ? { resizeWidth: Math.max(2, Math.round(image.displayWidth * scale)), resizeHeight: Math.max(2, Math.round(image.displayHeight * scale)), resizeQuality: "high" } : undefined;
+        const bm = await createImageBitmap(image, opts);
+        let d = (image.duration || 0) / 1e6;
+        image.close();
+        if (!(d >= 0.011)) d = 0.1;
+        bm.naturalWidth = bm.width; bm.naturalHeight = bm.height;
+        a.frames.push(bm); a.starts.push(t); t += d;
+      }
+      dec.close();
+      a.total = t; a.state = "ready";
+      pv.dirty = true; ensureLoop();
+    } catch (e) { console.warn("animated picture", e); a.state = "still"; }
+  }
+  /** The frame shown at item-local lt (looping), as the export's ffconcat list: the last frame that started. */
+  function animIndex(a, lt) {
+    if (a.frames.length < 2 || !(a.total > 0)) return 0;
+    let m = Math.max(0, lt) % a.total;
+    if (a.total - m < 1e-9) m = 0;
+    let lo = 0, hi = a.starts.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (a.starts[mid] <= m + 1e-9) lo = mid; else hi = mid - 1; }
+    return lo;
   }
 
   // ── text ──
@@ -321,7 +372,7 @@
     const out = [];
     for (const it of E.items()) {
       if (!E.isVisual(it) || T < it.start || T >= E.end(it)) continue;
-      const tr = E.track(it.track); if (!tr || tr.hidden) continue;
+      const tr = E.track(it.track); if (!tr || tr.hidden || it.hidden) continue;   // a hidden item draws nothing (as the export)
       if (it.variants && it.variants[variant || E.variant] && it.variants[variant || E.variant].hidden) continue;
       out.push(it);
     }
@@ -354,7 +405,7 @@
       if (v.el.readyState >= 2) { src = v.el; sw = v.el.videoWidth; sh = v.el.videoHeight; }
       else return false;
     } else if (k === "image") {
-      const im = imageItemSrc(it); if (!im) return false;
+      const im = imageItemSrc(it, lt); if (!im) return false;
       src = im; sw = im.naturalWidth; sh = im.naturalHeight;
     } else if (k === "text" || k === "shape") {
       // drawn at the item's own box size (as the export's pictures), then laid into the (animated / keyframed) box

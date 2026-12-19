@@ -91,6 +91,12 @@ namespace SpartaClips
             {
                 var it = (JObject)src.DeepClone();
                 string type = ((string?)it["type"] ?? "video").ToLowerInvariant();
+                // an animated GIF / WebP: its frames as a picture sequence, looping over the item's length
+                if (type == "image" && it["seq"] == null && EditorAnim.MaybeAnimated((string?)it["src"]) && EditorAnim.Get((string)it["src"]!) is EditorAnim.Frames fr)
+                {
+                    it["seq"] = EditorAnim.Seq(fr, D(it["dur"], 0));
+                    it["src"] = fr.Paths[0];
+                }
                 var phoneOv = it["variants"]?["phone"] as JObject;
                 bool phoneHidden = (bool?)phoneOv?["hidden"] == true;
                 bool hasPhoneGeom = phoneOv != null && (phoneOv["box"] != null || phoneOv["crop"] != null || phoneOv["fit"] != null);

@@ -115,6 +115,7 @@ namespace SpartaClips
                 {
                     if (it["srcW"] == null) it["srcW"] = info["width"];
                     if (it["srcH"] == null) it["srcH"] = info["height"];
+                    _ = EditorAnim.PrepareAsync(src!);   // an animated GIF / WebP: its frames for the export, made now
                 }
             }
         }
